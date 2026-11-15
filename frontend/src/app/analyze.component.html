@@ -14,14 +14,16 @@
             <div><h2>Değerlendirilen</h2><div class="stat-value">{{ metrics?.evaluated_count }}</div></div>
             <div><h2>Kategori uyumu</h2><div class="stat-value">{{ metrics?.category_accuracy | percent:'1.1-1' }}</div></div>
             <div><h2>Öncelik uyumu</h2><div class="stat-value">{{ metrics?.priority_accuracy | percent:'1.1-1' }}</div></div>
+            <div><h2>Tam eşleşme</h2><div class="stat-value">{{ metrics?.exact_match_accuracy | percent:'1.1-1' }}</div></div>
           </div>
         } @else { <p>Henüz değerlendirilen talep yok.</p> }
       </section>
       <section class="card">
         <form (ngSubmit)="analyze()">
           <label for="message">Müşteri mesajı</label>
-          <textarea id="message" name="message" [(ngModel)]="message" minlength="5" maxlength="3000" required placeholder="Video yükledim ama ikinci sahnede açılmıyor."></textarea>
-          <div class="character-count">{{ message.length }} / 3000</div>
+          <textarea id="message" name="message" [(ngModel)]="message" (keydown.control.enter)="analyze()" minlength="5" maxlength="3000" required placeholder="Video yükledim ama ikinci sahnede açılmıyor."></textarea>
+          <div class="character-count">{{ message.length }} / 3000 · Ctrl+Enter ile analiz et</div>
+          <button type="button" class="clear-button" (click)="clearMessage()" [disabled]="!message || loading">Mesajı temizle</button>
           <div>
             <button type="button" class="example" (click)="useExample('Video yükledim ama ikinci sahnede açılmıyor.')">Video yükledim ama ikinci sahnede açılmıyor.</button>
             <button type="button" class="example" (click)="useExample('Raporları Excel olarak indirebilir miyiz?')">Raporları Excel olarak indirebilir miyiz?</button>

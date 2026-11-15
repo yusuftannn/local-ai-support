@@ -47,12 +47,23 @@ export class AnalyzeComponent implements OnInit {
     this.message = text;
   }
 
+  clearMessage() {
+    this.message = '';
+    this.result = null;
+    this.error = '';
+    this.requestId = '';
+    this.feedbackStatus = '';
+    this.consent = false;
+  }
+
   analyze() {
-    if (this.message.trim().length < 5) return;
+    if (this.loading || this.message.trim().length < 5) return;
     this.loading = true;
     this.error = '';
     this.requestId = '';
     this.result = null;
+    this.feedbackStatus = '';
+    this.consent = false;
     this.api.analyze(this.message).pipe(
       finalize(() => {
         this.loading = false;

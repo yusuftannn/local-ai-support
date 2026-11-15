@@ -14,6 +14,7 @@ export interface Metrics {
   evaluated_count: number;
   category_accuracy: number | null;
   priority_accuracy: number | null;
+  exact_match_accuracy: number | null;
   category_counts: Record<string, number>;
   priority_counts: Record<string, number>;
 }
