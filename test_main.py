@@ -151,6 +151,48 @@ def test_feedback_search_filters_and_pagination(monkeypatch, tmp_path):
     assert client.get("/api/feedback", params={"limit": 101}).status_code == 422
 
 
+def test_feedback_date_range_and_filtered_export(monkeypatch, tmp_path):
+    import csv
+    import io
+
+    monkeypatch.setattr(main, "FEEDBACK_DB", tmp_path / "feedback.sqlite3")
+    for index in range(1, 4):
+        response = client.post("/api/feedback", json={
+            "message": f"Talep {index}",
+            "predicted_category": "soru",
+            "corrected_category": "hata" if index == 2 else "soru",
+            "predicted_priority": "normal",
+            "corrected_priority": "yuksek" if index == 2 else "normal",
+        })
+        assert response.status_code == 201
+
+    with main.open_feedback_db() as connection:
+        connection.execute(
+            "UPDATE feedback SET created_at = CASE message "
+            "WHEN 'Talep 1' THEN '2026-03-01T23:59:59+00:00' "
+            "WHEN 'Talep 2' THEN '2026-03-02T00:00:00+00:00' "
+            "WHEN 'Talep 3' THEN '2026-03-03T00:00:00+00:00' END"
+        )
+
+    params = {"date_from": "2026-03-02", "date_to": "2026-03-02"}
+    listed = client.get("/api/feedback", params=params)
+    assert listed.status_code == 200
+    assert listed.json()["total"] == 1
+    assert listed.json()["items"][0]["message"] == "Talep 2"
+
+    exported = client.get(
+        "/api/feedback/export",
+        params={**params, "category": "hata", "priority": "yuksek"},
+    )
+    rows = list(csv.reader(io.StringIO(exported.text.lstrip("\ufeff"))))
+    assert len(rows) == 2
+    assert rows[1][0] == "Talep 2"
+
+    invalid_range = {"date_from": "2026-03-03", "date_to": "2026-03-02"}
+    assert client.get("/api/feedback", params=invalid_range).status_code == 422
+    assert client.get("/api/feedback/export", params=invalid_range).status_code == 422
+
+
 @pytest.mark.parametrize("status,error,expected", [
     (404, None, 502),
     (200, httpx.ConnectError("offline"), 503),

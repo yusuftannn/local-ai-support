@@ -9,7 +9,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -276,14 +276,16 @@ def open_feedback_db():
     return connection
 
 
-@app.get("/api/feedback")
-def list_feedback(
-    limit: int = Query(default=10, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
-    search: str = Query(default="", max_length=200),
-    category: Literal["hata", "ozellik_istegi", "soru", "diger"] | None = None,
-    priority: Literal["dusuk", "normal", "yuksek"] | None = None,
-):
+def feedback_filter_clause(
+    search: str,
+    category: str | None,
+    priority: str | None,
+    date_from: date | None,
+    date_to: date | None,
+) -> tuple[str, list[str]]:
+    if date_from is not None and date_to is not None and date_from > date_to:
+        raise HTTPException(422, "Başlangıç tarihi bitiş tarihinden sonra olamaz.")
+
     conditions = []
     parameters = []
     search_term = search.strip()
@@ -301,7 +303,31 @@ def list_feedback(
     if priority is not None:
         conditions.append("corrected_priority = ?")
         parameters.append(priority)
+    if date_from is not None:
+        start = datetime.combine(date_from, datetime_time.min, tzinfo=timezone.utc)
+        conditions.append("created_at >= ?")
+        parameters.append(start.isoformat())
+    if date_to is not None:
+        end = datetime.combine(date_to + timedelta(days=1), datetime_time.min, tzinfo=timezone.utc)
+        conditions.append("created_at < ?")
+        parameters.append(end.isoformat())
     where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    return where_clause, parameters
+
+
+@app.get("/api/feedback")
+def list_feedback(
+    limit: int = Query(default=10, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    search: str = Query(default="", max_length=200),
+    category: Literal["hata", "ozellik_istegi", "soru", "diger"] | None = None,
+    priority: Literal["dusuk", "normal", "yuksek"] | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+):
+    where_clause, parameters = feedback_filter_clause(
+        search, category, priority, date_from, date_to
+    )
     with closing(open_feedback_db()) as connection:
         total = connection.execute(
             f"SELECT COUNT(*) FROM feedback {where_clause}", parameters
@@ -390,12 +416,21 @@ def csv_safe(value: str) -> str:
 
 
 @app.get("/api/feedback/export")
-def export_feedback():
+def export_feedback(
+    search: str = Query(default="", max_length=200),
+    category: Literal["hata", "ozellik_istegi", "soru", "diger"] | None = None,
+    priority: Literal["dusuk", "normal", "yuksek"] | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+):
+    where_clause, parameters = feedback_filter_clause(
+        search, category, priority, date_from, date_to
+    )
     with closing(open_feedback_db()) as connection:
         rows = connection.execute("""SELECT
             message, model, predicted_category, corrected_category,
             predicted_priority, corrected_priority, created_at
-            FROM feedback ORDER BY id""").fetchall()
+            FROM feedback """ + where_clause + " ORDER BY id", parameters).fetchall()
     output = io.StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow((

@@ -68,13 +68,32 @@ export class ApiService {
     return this.http.post<{ saved: boolean }>('/api/feedback', payload);
   }
 
-  feedback(limit: number, offset: number, search: string, category: string, priority: string) {
-    let params = new HttpParams()
+  feedback(
+    limit: number,
+    offset: number,
+    search: string,
+    category: string,
+    priority: string,
+    dateFrom: string,
+    dateTo: string,
+  ) {
+    let params = this.feedbackFilterParams(search, category, priority, dateFrom, dateTo)
       .set('limit', limit)
-      .set('offset', offset)
-      .set('search', search);
+      .set('offset', offset);
+    return this.http.get<{ total: number; items: FeedbackItem[] }>('/api/feedback', { params });
+  }
+
+  feedbackExportUrl(search: string, category: string, priority: string, dateFrom: string, dateTo: string) {
+    const query = this.feedbackFilterParams(search, category, priority, dateFrom, dateTo).toString();
+    return query ? `/api/feedback/export?${query}` : '/api/feedback/export';
+  }
+
+  private feedbackFilterParams(search: string, category: string, priority: string, dateFrom: string, dateTo: string) {
+    let params = new HttpParams().set('search', search);
     if (category) params = params.set('category', category);
     if (priority) params = params.set('priority', priority);
-    return this.http.get<{ total: number; items: FeedbackItem[] }>('/api/feedback', { params });
+    if (dateFrom) params = params.set('date_from', dateFrom);
+    if (dateTo) params = params.set('date_to', dateTo);
+    return params;
   }
 }
