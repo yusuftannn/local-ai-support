@@ -229,24 +229,30 @@ async def analyze(body: AnalysisRequest, request: Request):
         "think": False,
         "options": {"temperature": 0, "num_predict": 700},
     }
-    ollama_client = getattr(request.app.state, "ollama_client", None) or httpx.AsyncClient()
+    ollama_client = getattr(request.app.state, "ollama_client", None)
+    owns_client = ollama_client is None
+    ollama_client = ollama_client or httpx.AsyncClient()
     try:
-        response = await ollama_client.post(
-            f"{OLLAMA_URL}/api/chat", json=payload, timeout=OLLAMA_TIMEOUT_SECONDS
-        )
-        response.raise_for_status()
-    except httpx.TimeoutException as exc:
-        raise HTTPException(504, "Model yanıtı gecikti. Daha küçük model deneyin.") from exc
-    except httpx.HTTPStatusError as exc:
-        detail = f"Model bulunamadı. Terminalde ollama pull {MODEL} çalıştırın." if exc.response.status_code == 404 else "Ollama isteği başarısız. Ollama terminalini kontrol edin."
-        raise HTTPException(502, detail) from exc
-    except httpx.RequestError as exc:
-        raise HTTPException(503, "Ollama'ya bağlanılamadı. Ollama uygulamasını açın.") from exc
-    try:
-        content = response.json()["message"]["content"]
-        return AnalysisResult.model_validate_json(content)
-    except (ValueError, KeyError, TypeError, ValidationError) as exc:
-        raise HTTPException(502, "Model beklenen formatta yanıt vermedi. Tekrar deneyin.") from exc
+        try:
+            response = await ollama_client.post(
+                f"{OLLAMA_URL}/api/chat", json=payload, timeout=OLLAMA_TIMEOUT_SECONDS
+            )
+            response.raise_for_status()
+        except httpx.TimeoutException as exc:
+            raise HTTPException(504, "Model yanıtı gecikti. Daha küçük model deneyin.") from exc
+        except httpx.HTTPStatusError as exc:
+            detail = f"Model bulunamadı. Terminalde ollama pull {MODEL} çalıştırın." if exc.response.status_code == 404 else "Ollama isteği başarısız. Ollama terminalini kontrol edin."
+            raise HTTPException(502, detail) from exc
+        except httpx.RequestError as exc:
+            raise HTTPException(503, "Ollama'ya bağlanılamadı. Ollama uygulamasını açın.") from exc
+        try:
+            content = response.json()["message"]["content"]
+            return AnalysisResult.model_validate_json(content)
+        except (ValueError, KeyError, TypeError, ValidationError) as exc:
+            raise HTTPException(502, "Model beklenen formatta yanıt vermedi. Tekrar deneyin.") from exc
+    finally:
+        if owns_client:
+            await ollama_client.aclose()
 
 
 def open_feedback_db():

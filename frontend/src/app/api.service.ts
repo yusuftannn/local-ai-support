@@ -76,7 +76,7 @@ export class ApiService {
     priority: string,
     dateFrom: string,
     dateTo: string,
-  ) {
+  ): Observable<{ total: number; items: FeedbackItem[] }> {
     let params = this.feedbackFilterParams(search, category, priority, dateFrom, dateTo)
       .set('limit', limit)
       .set('offset', offset);

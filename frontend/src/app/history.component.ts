@@ -1,7 +1,7 @@
 import { Component, DestroyRef, OnInit, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { debounceTime, Subject } from 'rxjs';
+import { debounceTime, Subject, Subscription } from 'rxjs';
 import { ApiService, FeedbackItem } from './api.service';
 import { LayoutComponent } from './layout.component';
 
@@ -10,6 +10,7 @@ export class HistoryComponent implements OnInit {
   private readonly api = inject(ApiService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly filterChanges = new Subject<void>();
+  private loadSubscription: Subscription | null = null;
   readonly pageSize = 20;
   offset = 0; total = 0; items: FeedbackItem[] = []; search = ''; category = ''; priority = ''; dateFrom = ''; dateTo = ''; failed = false;
   readonly labels: Record<string, string> = { hata: 'Hata bildirimi', ozellik_istegi: 'Özellik isteği', soru: 'Soru', diger: 'Diğer', dusuk: 'Düşük', normal: 'Normal', yuksek: 'Yüksek' };
@@ -23,13 +24,20 @@ export class HistoryComponent implements OnInit {
     this.load();
   }
   load() {
+    this.loadSubscription?.unsubscribe();
+    this.loadSubscription = null;
     if (this.dateRangeInvalid()) {
       this.total = 0;
       this.items = [];
       this.failed = false;
       return;
     }
-    this.api.feedback(this.pageSize, this.offset, this.search.trim(), this.category, this.priority, this.dateFrom, this.dateTo).subscribe({ next: (data) => { this.total = data.total; this.items = data.items; this.failed = false; }, error: () => { this.failed = true; this.items = []; } });
+    this.loadSubscription = this.api.feedback(this.pageSize, this.offset, this.search.trim(), this.category, this.priority, this.dateFrom, this.dateTo)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (data) => { this.total = data.total; this.items = data.items; this.failed = false; },
+        error: () => { this.total = 0; this.failed = true; this.items = []; },
+      });
   }
   filterChanged() { this.filterChanges.next(); }
   dateRangeInvalid() { return Boolean(this.dateFrom && this.dateTo && this.dateFrom > this.dateTo); }

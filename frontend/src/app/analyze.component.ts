@@ -17,6 +17,7 @@ export class AnalyzeComponent implements OnInit {
   message = '';
   result: AnalysisResult | null = null;
   metrics: Metrics | null = null;
+  metricsFailed = false;
   status = 'Model bağlantısı kontrol ediliyor…';
   error = '';
   requestId = '';
@@ -40,15 +41,32 @@ export class AnalyzeComponent implements OnInit {
   }
 
   loadMetrics() {
-    this.api.metrics().subscribe({ next: (metrics) => this.metrics = metrics });
+    this.api.metrics().subscribe({
+      next: (metrics) => {
+        this.metrics = metrics;
+        this.metricsFailed = false;
+      },
+      error: () => {
+        this.metricsFailed = true;
+      },
+    });
   }
 
   useExample(text: string) {
     this.message = text;
+    this.clearAnalysis();
   }
 
   clearMessage() {
     this.message = '';
+    this.clearAnalysis();
+  }
+
+  messageChanged() {
+    this.clearAnalysis();
+  }
+
+  private clearAnalysis() {
     this.result = null;
     this.error = '';
     this.requestId = '';
@@ -96,15 +114,13 @@ export class AnalyzeComponent implements OnInit {
       corrected_category: this.correctedCategory,
       predicted_priority: this.result.priority,
       corrected_priority: this.correctedPriority,
-    }).subscribe({
+    }).pipe(finalize(() => this.savingFeedback = false)).subscribe({
       next: () => {
         this.feedbackStatus = 'Değerlendirme kaydedildi.';
-        this.savingFeedback = false;
         this.loadMetrics();
       },
       error: () => {
         this.feedbackStatus = 'Değerlendirme kaydedilemedi.';
-        this.savingFeedback = false;
       },
     });
   }

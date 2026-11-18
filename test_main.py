@@ -66,6 +66,29 @@ def test_success(monkeypatch):
     assert response.json() == RESULT
 
 
+def test_analyze_closes_fallback_client(monkeypatch):
+    import json as json_module
+
+    class FakeClient:
+        closed = False
+
+        async def post(self, url, json, timeout=None):
+            return httpx.Response(
+                200,
+                json={"message": {"content": json_module.dumps(RESULT)}},
+                request=httpx.Request("POST", url),
+            )
+
+        async def aclose(self):
+            self.closed = True
+
+    fake_client = FakeClient()
+    monkeypatch.setattr(main.httpx, "AsyncClient", lambda: fake_client)
+    response = client.post("/api/analyze", json={"message": "Video açılmıyor."})
+    assert response.status_code == 200
+    assert fake_client.closed
+
+
 def test_blank():
     assert client.post("/api/analyze", json={"message": "      "}).status_code == 422
 
