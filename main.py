@@ -14,9 +14,11 @@ from pathlib import Path
 from typing import Literal
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, ValidationError, field_validator
+
+from auth import User, current_user, require_admin, router as auth_router
 
 ROOT = Path(__file__).parent
 ANGULAR_DIST = ROOT / "frontend" / "dist" / "frontend" / "browser"
@@ -65,6 +67,7 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+app.include_router(auth_router)
 
 
 @app.middleware("http")
@@ -95,8 +98,7 @@ async def operational_middleware(request: Request, call_next):
                 else:
                     bucket.append(now)
                     rate_limit_buckets[client_ip] = bucket
-                    response = await call_next(request)
-        else:
+        if response is None:
             response = await call_next(request)
     finally:
         duration_ms = (time.perf_counter() - started_at) * 1000
@@ -109,6 +111,8 @@ async def operational_middleware(request: Request, call_next):
             request_id,
         )
     response.headers["X-Request-ID"] = request_id
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
@@ -159,17 +163,11 @@ iddia etme. Gerekirse açıklayıcı bilgi iste."""
 
 
 @app.get("/", include_in_schema=False)
-def index():
-    return angular_shell()
-
-
+@app.get("/login", include_in_schema=False)
+@app.get("/users", include_in_schema=False)
 @app.get("/dashboard", include_in_schema=False)
-def dashboard():
-    return angular_shell()
-
-
 @app.get("/history", include_in_schema=False)
-def history():
+def index():
     return angular_shell()
 
 
@@ -218,7 +216,7 @@ async def readiness(request: Request):
     return {"status": "ready", **status}
 
 
-@app.post("/api/analyze", response_model=AnalysisResult)
+@app.post("/api/analyze", response_model=AnalysisResult, dependencies=[Depends(current_user)])
 async def analyze(body: AnalysisRequest, request: Request):
     payload = {
         "model": MODEL,
@@ -270,8 +268,19 @@ def open_feedback_db():
         corrected_category TEXT NOT NULL,
         predicted_priority TEXT NOT NULL,
         corrected_priority TEXT NOT NULL,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        owner_email TEXT
     )""")
+    # Earlier feedback has no verified owner and stays visible to admins only.
+    def needs_owner():
+        return not any(row["name"] == "owner_email" for row in connection.execute("PRAGMA table_info(feedback)"))
+
+    if needs_owner():
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if needs_owner():
+                connection.execute("ALTER TABLE feedback ADD COLUMN owner_email TEXT")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_feedback_owner ON feedback (owner_email, id DESC)")
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_feedback_created_at ON feedback (id DESC)"
     )
@@ -288,12 +297,16 @@ def feedback_filter_clause(
     priority: str | None,
     date_from: date | None,
     date_to: date | None,
+    owner: str | None = None,
 ) -> tuple[str, list[str]]:
     if date_from is not None and date_to is not None and date_from > date_to:
         raise HTTPException(422, "Başlangıç tarihi bitiş tarihinden sonra olamaz.")
 
     conditions = []
     parameters = []
+    if owner:
+        conditions.append("owner_email = ?")
+        parameters.append(owner)
     search_term = search.strip()
     if search_term:
         escaped_search = (
@@ -323,6 +336,7 @@ def feedback_filter_clause(
 
 @app.get("/api/feedback")
 def list_feedback(
+    user: User = Depends(current_user),
     limit: int = Query(default=10, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     search: str = Query(default="", max_length=200),
@@ -332,7 +346,8 @@ def list_feedback(
     date_to: date | None = None,
 ):
     where_clause, parameters = feedback_filter_clause(
-        search, category, priority, date_from, date_to
+        search, category, priority, date_from, date_to,
+        owner=user.email if user.role != "admin" else None,
     )
     with closing(open_feedback_db()) as connection:
         total = connection.execute(
@@ -341,7 +356,7 @@ def list_feedback(
         rows = connection.execute(
             f"""SELECT
                 message, model, predicted_category, corrected_category,
-                predicted_priority, corrected_priority, created_at
+                predicted_priority, corrected_priority, created_at, owner_email
                 FROM feedback {where_clause} ORDER BY id DESC LIMIT ? OFFSET ?""",
             (*parameters, limit, offset),
         ).fetchall()
@@ -356,6 +371,7 @@ def list_feedback(
                 "predicted_priority": row["predicted_priority"],
                 "corrected_priority": row["corrected_priority"],
                 "created_at": row["created_at"],
+                "owner_email": row["owner_email"],
             }
             for row in rows
         ]
@@ -363,13 +379,13 @@ def list_feedback(
 
 
 @app.post("/api/feedback", status_code=201)
-def save_feedback(body: FeedbackRequest):
+def save_feedback(body: FeedbackRequest, user: User = Depends(current_user)):
     with closing(open_feedback_db()) as connection:
         connection.execute(
             """INSERT INTO feedback (
                 message, model, predicted_category, corrected_category,
-                predicted_priority, corrected_priority, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                predicted_priority, corrected_priority, created_at, owner_email
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 body.message,
                 MODEL,
@@ -378,13 +394,14 @@ def save_feedback(body: FeedbackRequest):
                 body.predicted_priority,
                 body.corrected_priority,
                 datetime.now(timezone.utc).isoformat(),
+                user.email,
             ),
         )
         connection.commit()
     return {"saved": True}
 
 
-@app.get("/api/feedback/metrics")
+@app.get("/api/feedback/metrics", dependencies=[Depends(require_admin)])
 def feedback_metrics():
     with closing(open_feedback_db()) as connection:
         row = connection.execute("""SELECT
@@ -421,7 +438,7 @@ def csv_safe(value: str) -> str:
     return value
 
 
-@app.get("/api/feedback/export")
+@app.get("/api/feedback/export", dependencies=[Depends(require_admin)])
 def export_feedback(
     search: str = Query(default="", max_length=200),
     category: Literal["hata", "ozellik_istegi", "soru", "diger"] | None = None,

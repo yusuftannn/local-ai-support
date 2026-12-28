@@ -1,6 +1,154 @@
-<app-layout>
-  <section class="hero"><div class="eyebrow">Kayıtlar</div><h1>Geçmiş değerlendirmeler</h1><p>Bu cihazdaki yerel kayıtlar ve yapılan düzeltmeler burada görünür.</p></section>
-  <form class="filters" (submit)="$event.preventDefault()"><label>Mesajlarda ara<input name="search" type="search" maxlength="200" [(ngModel)]="search" (ngModelChange)="filterChanged()" placeholder="Örn. video, rapor"></label><label>Düzeltilmiş kategori<select name="category" [(ngModel)]="category" (ngModelChange)="filterChanged()"><option value="">Tüm kategoriler</option><option value="hata">Hata bildirimi</option><option value="ozellik_istegi">Özellik isteği</option><option value="soru">Soru</option><option value="diger">Diğer</option></select></label><label>Düzeltilmiş öncelik<select name="priority" [(ngModel)]="priority" (ngModelChange)="filterChanged()"><option value="">Tüm öncelikler</option><option value="yuksek">Yüksek</option><option value="normal">Normal</option><option value="dusuk">Düşük</option></select></label><label>Başlangıç tarihi (UTC)<input name="dateFrom" type="date" [(ngModel)]="dateFrom" (ngModelChange)="filterChanged()"></label><label>Bitiş tarihi (UTC)<input name="dateTo" type="date" [(ngModel)]="dateTo" (ngModelChange)="filterChanged()"></label></form>
-  <div class="toolbar"><span class="pill">{{ failed ? 'Kayıtlar yüklenemedi' : total + ' kayıt' }}</span><div class="pager"><button type="button" (click)="previous()" [disabled]="offset === 0">Önceki</button><span>{{ total ? (offset / pageSize + 1) + ' / ' + pageCount() : '0 / 0' }}</span><button type="button" (click)="next()" [disabled]="offset + pageSize >= total">Sonraki</button></div>@if (!dateRangeInvalid()) { <a class="primary-btn" [href]="exportUrl()" download>Filtrelenen kayıtları CSV indir</a> } @else { <button type="button" disabled>CSV indir</button> }</div>
-  @if (dateRangeInvalid()) { <div class="empty"><strong>Tarih aralığı geçersiz.</strong><p>Başlangıç tarihi bitiş tarihinden önce veya aynı gün olmalıdır.</p></div> } @else if (failed) { <div class="empty"><strong>Geçmiş verisine ulaşılamadı.</strong><p>Daha sonra tekrar deneyin.</p><button type="button" (click)="load()">Tekrar dene</button></div> } @else if (!items.length) { <div class="empty"><strong>{{ search || category || priority || dateFrom || dateTo ? 'Eşleşen kayıt bulunamadı.' : 'Henüz kayıt yok.' }}</strong><p>İlk değerlendirmeyi ana sayfadaki formdan kaydedebilirsiniz.</p></div> } @else { <table><thead><tr><th>Tarih</th><th>Mesaj</th><th>Model tahmini</th><th>Doğru etiket</th><th>Öncelik</th></tr></thead><tbody>@for (item of items; track item.created_at + item.message) {<tr><td>{{ date(item.created_at) }}</td><td>@if (item.message.length > 180) { <details><summary>{{ messagePreview(item.message) }}</summary><p>{{ item.message }}</p></details> } @else { {{ item.message }} }</td><td>{{ label(item.predicted_category) }} / {{ label(item.predicted_priority) }}</td><td>{{ label(item.corrected_category) }} / {{ label(item.corrected_priority) }}</td><td><span class="pill">{{ label(item.corrected_priority) }}</span></td></tr>}</tbody></table> }
-</app-layout>
+<div class="page-head">
+  <div>
+    <h1>{{ admin ? 'Tüm kayıtlar' : 'Kayıtlarım' }}</h1>
+    <p>
+      {{
+        admin
+          ? 'Ekibin kaydettiği talepler ve etiket düzeltmeleri.'
+          : 'Kaydetmeyi onayladığınız talepler ve değerlendirmeleriniz.'
+      }}
+    </p>
+  </div>
+  @if (admin && !invalidDates()) {
+    <a class="primary" [href]="exportUrl()" download><app-icon name="download" />CSV indir</a>
+  }
+</div>
+<section class="card">
+  <form (ngSubmit)="load(0)" [class.expanded]="filtersOpen">
+    <label
+      >Mesajlarda ara<input
+        name="search"
+        type="search"
+        maxlength="200"
+        [(ngModel)]="search"
+        (ngModelChange)="filterChanged()"
+        placeholder="Anahtar kelime"
+    /></label>
+    <button
+      type="button"
+      class="secondary toggle"
+      [attr.aria-expanded]="filtersOpen"
+      (click)="filtersOpen = !filtersOpen"
+    >
+      <app-icon name="filter" />{{ filtersOpen ? 'Filtreleri gizle' : 'Filtreler' }}
+    </button>
+    <label
+      >Kategori<select name="category" [(ngModel)]="category" (ngModelChange)="filterChanged()">
+        <option value="">Tüm kategoriler</option>
+        <option value="hata">Hata bildirimi</option>
+        <option value="ozellik_istegi">Özellik isteği</option>
+        <option value="soru">Soru</option>
+        <option value="diger">Diğer</option>
+      </select></label
+    >
+    <label
+      >Öncelik<select name="priority" [(ngModel)]="priority" (ngModelChange)="filterChanged()">
+        <option value="">Tüm öncelikler</option>
+        <option value="yuksek">Yüksek</option>
+        <option value="normal">Normal</option>
+        <option value="dusuk">Düşük</option>
+      </select></label
+    >
+    <label
+      >Başlangıç (UTC)<input
+        name="dateFrom"
+        type="date"
+        [(ngModel)]="dateFrom"
+        (ngModelChange)="filterChanged()"
+    /></label>
+    <label
+      >Bitiş (UTC)<input
+        name="dateTo"
+        type="date"
+        [(ngModel)]="dateTo"
+        (ngModelChange)="filterChanged()"
+    /></label>
+  </form>
+  <div class="row between toolbar">
+    <span role="status">{{ loading() ? 'Yükleniyor…' : total() + ' kayıt' }}</span>
+    @if (search || category || priority || dateFrom || dateTo) {
+      <button (click)="clear()">Filtreleri temizle</button>
+    }
+  </div>
+  @if (invalidDates()) {
+    <p class="error" role="alert">Başlangıç tarihi bitiş tarihinden sonra olamaz.</p>
+  } @else if (failed()) {
+    <div class="empty">
+      <strong>Kayıtlara ulaşılamadı.</strong
+      ><button class="secondary" (click)="load(offset)">Tekrar dene</button>
+    </div>
+  } @else if (!items().length && !loading()) {
+    <div class="empty">
+      <span class="tile"><app-icon name="history" /></span>
+      @if (search || category || priority || dateFrom || dateTo) {
+        <strong>Eşleşen kayıt bulunamadı.</strong>
+      } @else {
+        <strong>Henüz kayıt yok.</strong>
+        <p>Analiz sonucunu değerlendirdiğinizde kaydınız burada görünecek.</p>
+      }
+    </div>
+  } @else if (items().length) {
+    <table>
+      <thead>
+        <tr>
+          <th>Tarih {{ admin ? 've kullanıcı' : '' }}</th>
+          <th>Mesaj</th>
+          <th>Model tahmini</th>
+          <th>Kaydedilen etiketler</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (item of items(); track item) {
+          <tr>
+            <td>
+              {{ date(item.created_at) }}
+              @if (admin) {
+                <small>{{ item.owner_email || 'Eski kayıt' }}</small>
+              }
+            </td>
+            <td>
+              @if (item.message.length > 160) {
+                <details>
+                  <summary>{{ item.message.slice(0, 160) }}…</summary>
+                  <p>{{ item.message }}</p>
+                </details>
+              } @else {
+                {{ item.message }}
+              }
+            </td>
+            <td>
+              <b>Model tahmini</b>{{ labels[item.predicted_category] }} ·
+              {{ labels[item.predicted_priority] }}
+            </td>
+            <td>
+              <b>Kaydedilen etiketler</b
+              ><span class="pill">{{ labels[item.corrected_category] }}</span>
+              <span class="pill" [attr.data-level]="item.corrected_priority">{{
+                labels[item.corrected_priority]
+              }}</span>
+            </td>
+          </tr>
+        }
+      </tbody>
+    </table>
+    @if (total() > pageSize) {
+      <div class="row pager">
+        <button
+          class="secondary"
+          (click)="load(offset - pageSize)"
+          [disabled]="offset === 0 || loading()"
+        >
+          Önceki
+        </button>
+        <span>{{ offset / pageSize + 1 }} / {{ pageCount() }}</span>
+        <button
+          class="secondary"
+          (click)="load(offset + pageSize)"
+          [disabled]="offset + pageSize >= total() || loading()"
+        >
+          Sonraki
+        </button>
+      </div>
+    }
+  }
+</section>

@@ -1,29 +1,40 @@
-import { Component, OnInit, inject } from '@angular/core';
-import { PercentPipe } from '@angular/common';
+import { Component, inject } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { ApiService, Health, Metrics } from './api.service';
-import { LayoutComponent } from './layout.component';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { catchError, of } from 'rxjs';
+import { ApiService, labels } from './api.service';
+import { IconComponent } from './icon.component';
 
 @Component({
   selector: 'app-dashboard',
-  standalone: true,
-  imports: [PercentPipe, RouterLink, LayoutComponent],
+  imports: [RouterLink, IconComponent],
   templateUrl: './dashboard.component.html',
+  styleUrl: './dashboard.component.css',
 })
-export class DashboardComponent implements OnInit {
-  private readonly api = inject(ApiService);
-  metrics: Metrics | null = null;
-  health: Health | null = null;
-  failed = false;
-  readonly categoryLabels = { hata: 'Hata bildirimi', ozellik_istegi: 'Özellik isteği', soru: 'Soru', diger: 'Diğer' };
-  readonly priorityLabels = { yuksek: 'Yüksek', normal: 'Normal', dusuk: 'Düşük' };
-
-  ngOnInit() {
-    this.api.metrics().subscribe({ next: (value) => this.metrics = value, error: () => this.failed = true });
-    this.api.health().subscribe({ next: (value) => this.health = value, error: () => this.failed = true });
+export class DashboardComponent {
+  readonly metrics = toSignal(
+    inject(ApiService)
+      .metrics()
+      .pipe(catchError(() => of(null))),
+  );
+  readonly labels = labels;
+  readonly charts = [
+    {
+      title: 'Kategori dağılımı',
+      field: 'category_counts',
+      keys: ['hata', 'ozellik_istegi', 'soru', 'diger'],
+    },
+    { title: 'Öncelik dağılımı', field: 'priority_counts', keys: ['yuksek', 'normal', 'dusuk'] },
+  ] as const;
+  readonly stats = [
+    { title: 'Değerlendirilen', field: 'evaluated_count', icon: 'message' },
+    { title: 'Kategori uyumu', field: 'category_accuracy', icon: 'layers' },
+    { title: 'Öncelik uyumu', field: 'priority_accuracy', icon: 'chart' },
+    { title: 'Tam eşleşme', field: 'exact_match_accuracy', icon: 'check' },
+  ] as const;
+  percent(value: number | null) {
+    return value === null
+      ? '—'
+      : value.toLocaleString('tr-TR', { style: 'percent', maximumFractionDigits: 1 });
   }
-  entries(counts: Record<string, number> | undefined, labels: Record<string, string>) {
-    return Object.entries(labels).map(([key, label]) => ({ key, label, count: counts?.[key] || 0 }));
-  }
-  maximum(counts: Record<string, number> | undefined) { return Math.max(0, ...Object.values(counts || {})); }
 }

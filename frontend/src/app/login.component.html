@@ -1,0 +1,84 @@
+<main class="login">
+  <section class="scenery" aria-label="Talep AI">
+    <div class="brand"><img src="mark.svg" alt="" />TalepAI</div>
+    <div class="pitch">
+      <h1>Talepleri anlayın.<br />Hızla yanıtlayın.</h1>
+      <p>
+        Yapay zekâ ile müşteri taleplerini analiz edin, önceliklendirin ve yanıt taslakları
+        oluşturun.
+      </p>
+    </div>
+    <div class="local"><app-icon name="shield" /> Analizler yerel modelle gerçekleştirilir.</div>
+  </section>
+  <section class="entry">
+    <div class="login-form">
+      <h2>Hoş geldiniz</h2>
+      <p>Devam etmek için hesabınıza giriş yapın.</p>
+      <form (ngSubmit)="login()" ngNativeValidate>
+        <div>
+          <label for="email">E-posta adresi</label>
+          <div class="field">
+            <app-icon name="mail" />
+            <input
+              type="email"
+              id="email"
+              name="email"
+              placeholder="ornek@firma.com"
+              [(ngModel)]="email"
+              autocomplete="username"
+              maxlength="254"
+              required
+            />
+          </div>
+        </div>
+        <div>
+          <label for="password">Şifre</label>
+          <div class="field">
+            <app-icon name="lock" />
+            <input
+              [type]="visible ? 'text' : 'password'"
+              id="password"
+              name="password"
+              placeholder="Şifrenizi girin"
+              [(ngModel)]="password"
+              maxlength="128"
+              autocomplete="current-password"
+              required
+            />
+            <button
+              type="button"
+              class="icon-btn"
+              [attr.aria-label]="visible ? 'Şifreyi gizle' : 'Şifreyi göster'"
+              (click)="visible = !visible"
+            >
+              <app-icon [name]="visible ? 'hidden' : 'eye'" />
+            </button>
+          </div>
+        </div>
+        @if (error()) {
+          <div role="alert" class="error">{{ error() }}</div>
+        }
+        <button type="submit" class="primary submit" [disabled]="pending()">
+          {{ pending() ? 'Giriş yapılıyor…' : 'Giriş yap' }} <app-icon name="arrow" />
+        </button>
+      </form>
+      <h3>Demo hesapları</h3>
+      @for (account of accounts; track account.email) {
+        <button
+          class="account"
+          [disabled]="pending()"
+          (click)="login(account.email, account.password)"
+          [attr.aria-label]="account.label + ' demo hesabıyla giriş yap'"
+        >
+          <span class="tile" [class.teal]="account.icon === 'user'"
+            ><app-icon [name]="account.icon"
+          /></span>
+          <span
+            >{{ account.label }}<small>{{ account.email }}</small></span
+          >
+          <app-icon name="right" />
+        </button>
+      }
+    </div>
+  </section>
+</main>

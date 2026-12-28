@@ -1,137 +1,134 @@
-import { ChangeDetectorRef, Component, OnInit, inject } from '@angular/core';
-import { PercentPipe } from '@angular/common';
+import { Component, DestroyRef, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { finalize } from 'rxjs';
-import { ApiService, AnalysisResult, Metrics } from './api.service';
-import { LayoutComponent } from './layout.component';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { finalize, Subscription } from 'rxjs';
+import { ApiService, AnalysisResult, labels } from './api.service';
+import { IconComponent } from './icon.component';
 
 @Component({
   selector: 'app-analyze',
-  standalone: true,
-  imports: [FormsModule, PercentPipe, LayoutComponent],
+  imports: [FormsModule, IconComponent],
   templateUrl: './analyze.component.html',
+  styleUrl: './analyze.component.css',
 })
-export class AnalyzeComponent implements OnInit {
+export class AnalyzeComponent {
   private readonly api = inject(ApiService);
-  private readonly changeDetector = inject(ChangeDetectorRef);
+  private readonly destroyRef = inject(DestroyRef);
+  private request?: Subscription;
+  readonly labels = labels;
+  readonly examples = [
+    [
+      'Hata bildirimi',
+      'Video yükledim ama ikinci sahnede görüntü donuyor. Farklı tarayıcılarda da aynı sorunu yaşıyorum.',
+    ],
+    [
+      'Özellik isteği',
+      'Aylık satış raporlarını Excel dosyası olarak indirme seçeneği ekleyebilir misiniz?',
+    ],
+    ['Soru', 'Hesabımın e-posta adresini nasıl değiştirebilirim?'],
+  ];
   message = '';
-  result: AnalysisResult | null = null;
-  metrics: Metrics | null = null;
-  metricsFailed = false;
-  status = 'Model bağlantısı kontrol ediliyor…';
-  error = '';
-  requestId = '';
-  loading = false;
-  savingFeedback = false;
+  result = signal<AnalysisResult | null>(null);
+  error = signal('');
+  requestId = signal('');
+  loading = signal(false);
+  output = signal(false);
+  saving = signal(false);
+  saved = signal(false);
+  saveError = signal(false);
+  copyStatus = signal('');
   consent = false;
-  correctedCategory = 'hata';
-  correctedPriority = 'normal';
-  feedbackStatus = '';
+  correctedCategory = '';
+  correctedPriority = '';
 
-  ngOnInit() {
-    this.loadMetrics();
-    this.api.health().subscribe({
-      next: (health) => {
-        this.status = health.model_ready
-          ? `Model hazır · ${health.model}`
-          : health.ollama_available ? 'Model indirilmeli' : 'Ollama erişilemedi';
-      },
-      error: () => this.status = 'Sunucu ve model durumu kontrol edilemedi.',
-    });
+  setMessage(value: string) {
+    this.message = value;
+    this.reset();
+    this.output.set(false);
   }
 
-  loadMetrics() {
-    this.api.metrics().subscribe({
-      next: (metrics) => {
-        this.metrics = metrics;
-        this.metricsFailed = false;
-      },
-      error: () => {
-        this.metricsFailed = true;
-      },
-    });
-  }
-
-  useExample(text: string) {
-    this.message = text;
-    this.clearAnalysis();
-  }
-
-  clearMessage() {
-    this.message = '';
-    this.clearAnalysis();
-  }
-
-  messageChanged() {
-    this.clearAnalysis();
-  }
-
-  private clearAnalysis() {
-    this.result = null;
-    this.error = '';
-    this.requestId = '';
-    this.feedbackStatus = '';
+  private reset() {
+    this.result.set(null);
+    this.error.set('');
+    this.requestId.set('');
+    this.saved.set(false);
+    this.saveError.set(false);
+    this.copyStatus.set('');
     this.consent = false;
+  }
+
+  showOutput(active: boolean) {
+    this.output.set(active);
+    if (window.matchMedia('(max-width: 760px)').matches) window.scrollTo(0, 0);
   }
 
   analyze() {
-    if (this.loading || this.message.trim().length < 5) return;
-    this.loading = true;
-    this.error = '';
-    this.requestId = '';
-    this.result = null;
-    this.feedbackStatus = '';
-    this.consent = false;
-    this.api.analyze(this.message).pipe(
-      finalize(() => {
-        this.loading = false;
-        this.changeDetector.markForCheck();
-      }),
-    ).subscribe({
-      next: (result) => {
-        this.result = result;
-        this.correctedCategory = result.category;
-        this.correctedPriority = result.priority;
-        this.changeDetector.markForCheck();
-      },
-      error: (error) => {
-        this.error = typeof error.error?.detail === 'string'
-          ? error.error.detail
-          : 'Analiz yanıtı alınamadı. Sunucu loglarını kontrol edin.';
-        this.requestId = error.headers?.get('X-Request-ID') || '';
-        this.changeDetector.markForCheck();
-      },
-    });
+    if (this.loading() || this.saving() || this.message.trim().length < 5) return;
+    this.reset();
+    this.showOutput(true);
+    this.loading.set(true);
+    this.request = this.api
+      .analyze(this.message)
+      .pipe(
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => this.loading.set(false)),
+      )
+      .subscribe({
+        next: (result) => {
+          this.result.set(result);
+          this.correctedCategory = result.category;
+          this.correctedPriority = result.priority;
+        },
+        error: (err) => {
+          this.error.set(
+            typeof err.error?.detail === 'string'
+              ? err.error.detail
+              : 'Analiz yanıtı alınamadı. Bağlantınızı kontrol edin.',
+          );
+          this.requestId.set(err.headers?.get('X-Request-ID') || '');
+        },
+      });
   }
 
-  saveFeedback() {
-    if (!this.result || !this.consent || this.savingFeedback) return;
-    this.savingFeedback = true;
-    this.feedbackStatus = '';
-    this.api.saveFeedback({
-      message: this.message,
-      predicted_category: this.result.category,
-      corrected_category: this.correctedCategory,
-      predicted_priority: this.result.priority,
-      corrected_priority: this.correctedPriority,
-    }).pipe(finalize(() => this.savingFeedback = false)).subscribe({
-      next: () => {
-        this.feedbackStatus = 'Değerlendirme kaydedildi.';
-        this.loadMetrics();
-      },
-      error: () => {
-        this.feedbackStatus = 'Değerlendirme kaydedilemedi.';
-      },
-    });
+  cancel() {
+    this.request?.unsubscribe();
+    this.showOutput(false);
+  }
+
+  saveFeedback(dialog: HTMLDialogElement) {
+    const item = this.result();
+    if (!item || !this.consent || this.saving() || this.saved()) return;
+    this.saving.set(true);
+    this.saveError.set(false);
+    this.api
+      .saveFeedback({
+        message: this.message,
+        predicted_category: item.category,
+        corrected_category: this.correctedCategory,
+        predicted_priority: item.priority,
+        corrected_priority: this.correctedPriority,
+      })
+      .pipe(
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => this.saving.set(false)),
+      )
+      .subscribe({
+        next: () => {
+          this.saved.set(true);
+          dialog.close();
+        },
+        error: () => this.saveError.set(true),
+      });
   }
 
   async copyReply() {
-    if (!this.result) return;
+    const item = this.result();
+    if (!item) return;
     try {
-      await navigator.clipboard.writeText(this.result.reply);
-      this.feedbackStatus = 'Yanıt taslağı kopyalandı.';
+      await navigator.clipboard.writeText(item.reply);
+      if (this.result() === item) this.copyStatus.set('Kopyalandı');
     } catch {
-      this.feedbackStatus = 'Yanıt taslağı kopyalanamadı. Metni elle seçin.';
+      this.copyStatus.set('Metni elle seçip kopyalayın.');
     }
   }
 }

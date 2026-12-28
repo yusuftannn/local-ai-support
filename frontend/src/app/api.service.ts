@@ -2,6 +2,16 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, map } from 'rxjs';
 
+export const labels: Record<string, string> = {
+  hata: 'Hata bildirimi',
+  ozellik_istegi: 'Özellik isteği',
+  soru: 'Soru',
+  diger: 'Diğer',
+  dusuk: 'Düşük',
+  normal: 'Normal',
+  yuksek: 'Yüksek',
+};
+
 export interface AnalysisResult {
   category: 'hata' | 'ozellik_istegi' | 'soru' | 'diger';
   priority: 'dusuk' | 'normal' | 'yuksek';
@@ -26,6 +36,7 @@ export interface Health {
 }
 
 export interface FeedbackItem {
+  owner_email: string | null;
   message: string;
   model: string;
   predicted_category: string;
@@ -83,12 +94,30 @@ export class ApiService {
     return this.http.get<{ total: number; items: FeedbackItem[] }>('/api/feedback', { params });
   }
 
-  feedbackExportUrl(search: string, category: string, priority: string, dateFrom: string, dateTo: string) {
-    const query = this.feedbackFilterParams(search, category, priority, dateFrom, dateTo).toString();
+  feedbackExportUrl(
+    search: string,
+    category: string,
+    priority: string,
+    dateFrom: string,
+    dateTo: string,
+  ) {
+    const query = this.feedbackFilterParams(
+      search,
+      category,
+      priority,
+      dateFrom,
+      dateTo,
+    ).toString();
     return query ? `/api/feedback/export?${query}` : '/api/feedback/export';
   }
 
-  private feedbackFilterParams(search: string, category: string, priority: string, dateFrom: string, dateTo: string) {
+  private feedbackFilterParams(
+    search: string,
+    category: string,
+    priority: string,
+    dateFrom: string,
+    dateTo: string,
+  ) {
     let params = new HttpParams().set('search', search);
     if (category) params = params.set('category', category);
     if (priority) params = params.set('priority', priority);

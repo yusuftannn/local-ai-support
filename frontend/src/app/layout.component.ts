@@ -1,64 +1,119 @@
-import { Component, Input } from '@angular/core';
-import { RouterLink, RouterLinkActive } from '@angular/router';
+import { Component, computed, inject, signal } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
+import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { catchError, of } from 'rxjs';
+import { IconComponent } from './icon.component';
+import { AuthService } from './auth.service';
+import { ApiService } from './api.service';
 
 @Component({
   selector: 'app-layout',
-  standalone: true,
-  imports: [RouterLink, RouterLinkActive],
+  imports: [RouterLink, RouterLinkActive, RouterOutlet, IconComponent, NgTemplateOutlet],
   styleUrl: './layout.component.css',
   template: `
-    <div class="page" [class.sidebar-open]="sidebarOpen">
-      <aside class="sidebar" id="app-sidebar" aria-label="Ana menü">
-        <a class="brand" routerLink="/" (click)="closeSidebar()">
-          <span class="brand-mark">AI</span>
-          <span class="brand-copy"><strong>Talep Analizi</strong><small>Destek çalışma alanı</small></span>
+    <ng-template #menu>
+      <div class="sidebar">
+        <a class="brand" [routerLink]="admin() ? '/dashboard' : '/'" (click)="drawer.close()">
+          <img src="mark.svg" alt="" />TalepAI
         </a>
-        <div class="sidebar-section-label">ÇALIŞMA ALANI</div>
-        <nav class="sidebar-nav" aria-label="Sayfa gezinmesi">
-          <a routerLink="/" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: true }" ariaCurrentWhenActive="page" (click)="closeSidebar()">
-            <span class="sidebar-icon" aria-hidden="true">⌂</span><span>Yeni analiz</span>
-          </a>
-          <a routerLink="/dashboard" routerLinkActive="active" ariaCurrentWhenActive="page" (click)="closeSidebar()">
-            <span class="sidebar-icon" aria-hidden="true">▦</span><span>Yönetim paneli</span>
-          </a>
-          <a routerLink="/history" routerLinkActive="active" ariaCurrentWhenActive="page" (click)="closeSidebar()">
-            <span class="sidebar-icon" aria-hidden="true">◷</span><span>Geçmiş</span>
-          </a>
+        <nav aria-label="Ana menü">
+          <small>{{ admin() ? 'Yönetim' : 'Çalışma alanı' }}</small>
+          @for (item of links; track item.path) {
+            @if (admin() || !item.admin) {
+              <a
+                [routerLink]="item.path"
+                routerLinkActive="active"
+                [routerLinkActiveOptions]="{ exact: true }"
+                ariaCurrentWhenActive="page"
+                (click)="drawer.close()"
+              >
+                <app-icon [name]="item.icon" />{{
+                  item.path === '/history' && admin() ? 'Tüm kayıtlar' : item.title
+                }}
+              </a>
+            }
+          }
         </nav>
-        <div class="sidebar-bottom">
-          <a class="sidebar-docs" href="/docs" (click)="closeSidebar()">
-            <span class="sidebar-icon" aria-hidden="true">?</span><span>API dokümantasyonu</span>
-          </a>
-          <div class="sidebar-note">Tüm analizler bu cihazda, yerel modelle gerçekleştirilir.</div>
+        <div class="bottom">
+          <div class="model">
+            <span class="dot" [class.ready]="health()?.model_ready"></span>
+            {{
+              health() === undefined
+                ? 'Kontrol ediliyor…'
+                : health()?.model_ready
+                  ? 'Model hazır'
+                  : health()?.ollama_available
+                    ? 'Model yüklenmeli'
+                    : 'Model çevrimdışı'
+            }}
+            <span>{{ health()?.model || 'Yerel model' }}</span>
+          </div>
+          @if (logoutError()) {
+            <p role="alert" class="error">Çıkış yapılamadı. Tekrar deneyin.</p>
+          }
+          <div class="profile">
+            <span class="avatar">{{ initials() }}</span>
+            <div>
+              {{ auth.user()?.name }}<span>{{ admin() ? 'Yönetici' : 'Kullanıcı' }}</span>
+            </div>
+            <button class="icon-btn" aria-label="Çıkış yap" title="Çıkış yap" (click)="logout()">
+              <app-icon name="exit" />
+            </button>
+          </div>
         </div>
-      </aside>
-      <div class="workspace">
-        <header class="mobile-topbar">
-          <button type="button" class="menu-toggle" aria-label="Menüyü aç" aria-controls="app-sidebar" [attr.aria-expanded]="sidebarOpen" (click)="toggleSidebar()">
-            <span></span><span></span><span></span>
-          </button>
-          <a class="brand" routerLink="/" (click)="closeSidebar()">
-            <span class="brand-mark">AI</span><span>Talep Analizi</span>
-          </a>
-        </header>
-        <div class="content"><ng-content /></div>
-        <footer class="footer">AI Talep Analizi · Destek operasyonları için akıllı çalışma alanı</footer>
       </div>
-      @if (sidebarOpen) {
-        <button type="button" class="sidebar-backdrop" aria-label="Menüyü kapat" (click)="closeSidebar()"></button>
-      }
-    </div>
+    </ng-template>
+    <aside><ng-container *ngTemplateOutlet="menu" /></aside>
+    <header>
+      <button class="icon-btn" aria-label="Menüyü aç" (click)="drawer.showModal()">
+        <app-icon name="menu" />
+      </button>
+      <div class="brand"><img src="mark.svg" alt="" />TalepAI</div>
+    </header>
+    <dialog
+      #drawer
+      aria-label="Ana menü"
+      (click)="$event.target === drawer && drawer.close()"
+      (window:resize)="closeIfDesktop(drawer)"
+    >
+      <button class="icon-btn close" aria-label="Menüyü kapat" (click)="drawer.close()">
+        <app-icon name="close" />
+      </button>
+      <ng-container *ngTemplateOutlet="menu" />
+    </dialog>
+    <main>
+      <div class="content"><router-outlet /></div>
+    </main>
   `,
 })
 export class LayoutComponent {
-  @Input() title = '';
-  sidebarOpen = false;
+  readonly auth = inject(AuthService);
+  readonly admin = computed(() => this.auth.user()?.role === 'admin');
+  readonly initials = computed(() =>
+    this.auth
+      .user()
+      ?.name.split(' ')
+      .map((n) => n[0])
+      .join(''),
+  );
+  readonly health = toSignal(
+    inject(ApiService)
+      .health()
+      .pipe(catchError(() => of(null))),
+  );
+  readonly logoutError = signal(false);
+  readonly links = [
+    { path: '/dashboard', title: 'Genel bakış', icon: 'dashboard', admin: true },
+    { path: '/', title: 'Talep analizi', icon: 'spark', admin: false },
+    { path: '/history', title: 'Kayıtlarım', icon: 'history', admin: false },
+    { path: '/users', title: 'Kullanıcılar', icon: 'users', admin: true },
+  ] as const;
 
-  toggleSidebar(): void {
-    this.sidebarOpen = !this.sidebarOpen;
+  logout() {
+    this.auth.logout().subscribe({ error: () => this.logoutError.set(true) });
   }
-
-  closeSidebar(): void {
-    this.sidebarOpen = false;
+  closeIfDesktop(drawer: HTMLDialogElement) {
+    if (window.innerWidth > 940 && drawer.open) drawer.close();
   }
 }

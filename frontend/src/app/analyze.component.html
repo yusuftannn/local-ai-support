@@ -1,65 +1,215 @@
-<app-layout>
-  <main class="analyze-page">
-    <header class="page-header">
-      <span class="tag">AKILLI TALEP YÖNETİMİ</span>
-      <h1>Talebi anla. Yanıtı hazırla.</h1>
-      <p>Yerel yapay zeka modeliyle kategori, konu, özet ve yanıt taslağı oluştur.</p>
-      <div class="status" role="status">{{ status }}</div>
-    </header>
-    <div class="overview-grid">
-      <section class="card">
-        <div class="result-heading"><h2>Model değerlendirmesi</h2><a href="/api/feedback/export" download>CSV indir</a></div>
-        @if (metricsFailed) {
-          <p class="error" role="alert">Değerlendirme metrikleri yüklenemedi.</p>
-        } @else if (metrics?.evaluated_count) {
-          <div class="stats-grid">
-            <div><h2>Değerlendirilen</h2><div class="stat-value">{{ metrics?.evaluated_count }}</div></div>
-            <div><h2>Kategori uyumu</h2><div class="stat-value">{{ metrics?.category_accuracy | percent:'1.1-1' }}</div></div>
-            <div><h2>Öncelik uyumu</h2><div class="stat-value">{{ metrics?.priority_accuracy | percent:'1.1-1' }}</div></div>
-            <div><h2>Tam eşleşme</h2><div class="stat-value">{{ metrics?.exact_match_accuracy | percent:'1.1-1' }}</div></div>
-          </div>
-        } @else { <p>Henüz değerlendirilen talep yok.</p> }
-      </section>
-      <section class="card">
-        <form (ngSubmit)="analyze()">
-          <label for="message">Müşteri mesajı</label>
-          <textarea id="message" name="message" [(ngModel)]="message" (ngModelChange)="messageChanged()" (keydown.control.enter)="analyze()" minlength="5" maxlength="3000" required placeholder="Video yükledim ama ikinci sahnede açılmıyor."></textarea>
-          <div class="character-count">{{ message.length }} / 3000 · Ctrl+Enter ile analiz et</div>
-          <button type="button" class="clear-button" (click)="clearMessage()" [disabled]="!message || loading">Mesajı temizle</button>
-          <div>
-            <button type="button" class="example" (click)="useExample('Video yükledim ama ikinci sahnede açılmıyor.')">Video yükledim ama ikinci sahnede açılmıyor.</button>
-            <button type="button" class="example" (click)="useExample('Raporları Excel olarak indirebilir miyiz?')">Raporları Excel olarak indirebilir miyiz?</button>
-          </div>
-          <button [disabled]="loading || message.trim().length < 5">{{ loading ? 'Analiz ediliyor…' : 'Analiz et' }}</button>
-        </form>
-        @if (error) {
-          <p class="error" role="alert">{{ error }}</p>
-          @if (requestId) { <p class="request-id">Destek için istek kodu: {{ requestId }}</p> }
-        }
-      </section>
+<div class="page-head">
+  <div>
+    <h1>Talep analizi</h1>
+    <p>Müşteri mesajını analiz edin ve yanıt taslağınızı hazırlayın.</p>
+  </div>
+</div>
+<div class="switch" aria-label="Analiz görünümü">
+  <button [attr.aria-pressed]="!output()" (click)="showOutput(false)">Mesaj</button>
+  <button [attr.aria-pressed]="output()" (click)="showOutput(true)">Analiz sonucu</button>
+</div>
+<div class="panes" [class.output]="output()">
+  <form class="card editor" (ngSubmit)="analyze()">
+    <div class="row between">
+      <h2 class="row">
+        <span class="tile teal"><app-icon name="message" /></span
+        ><label for="message">Müşteri mesajı</label>
+      </h2>
+      @if (message) {
+        <button
+          type="button"
+          class="text-btn"
+          (click)="setMessage('')"
+          [disabled]="loading() || saving()"
+        >
+          Temizle
+        </button>
+      }
     </div>
-    @if (result; as item) {
-      <section class="results" aria-live="polite">
-        <div class="grid">
-          <div class="card"><h2>Öncelik</h2><div class="priority" [attr.data-level]="item.priority">{{ item.priority === 'yuksek' ? 'Yüksek' : item.priority === 'dusuk' ? 'Düşük' : 'Normal' }}</div></div>
-          <div class="card"><h2>Kategori</h2><div class="value">{{ item.category === 'hata' ? 'Hata bildirimi' : item.category === 'ozellik_istegi' ? 'Özellik isteği' : item.category === 'soru' ? 'Soru' : 'Diğer' }}</div></div>
-          <div class="card"><h2>Konu</h2><div class="value">{{ item.topic }}</div></div>
-        </div>
-        <div class="card"><h2>Özet</h2><div class="value">{{ item.summary }}</div></div>
-        <div class="card"><div class="result-heading"><h2>Yanıt taslağı</h2><button type="button" class="copy-button" (click)="copyReply()">Yanıtı kopyala</button></div><div class="value">{{ item.reply }}</div><p>Göndermeden önce taslağı kontrol et.</p></div>
-        <section class="card">
-          <h2>Model tahminini değerlendir</h2><p>Seçtiğiniz etiketler ve talep metni bu cihazda yerel olarak saklanır.</p>
-          <form (ngSubmit)="saveFeedback()">
-            <div class="feedback-form">
-              <label>Doğru kategori<select name="category" [(ngModel)]="correctedCategory"><option value="hata">Hata bildirimi</option><option value="ozellik_istegi">Özellik isteği</option><option value="soru">Soru</option><option value="diger">Diğer</option></select></label>
-              <label>Doğru öncelik<select name="priority" [(ngModel)]="correctedPriority"><option value="dusuk">Düşük</option><option value="normal">Normal</option><option value="yuksek">Yüksek</option></select></label>
-              <button [disabled]="!consent || savingFeedback" type="submit">{{ savingFeedback ? 'Kaydediliyor…' : 'Değerlendirmeyi kaydet' }}</button>
-            </div>
-            <label class="consent"><input type="checkbox" name="consent" [(ngModel)]="consent"> Bu talep metninin ve etiketlerin yerel değerlendirme verisine kaydedilmesini onaylıyorum.</label>
-          </form>
-          <p role="status">{{ feedbackStatus }}</p>
-        </section>
-      </section>
+    <div class="compose">
+      <textarea
+        name="message"
+        id="message"
+        [ngModel]="message"
+        (ngModelChange)="setMessage($event)"
+        (keydown.control.enter)="$event.preventDefault(); analyze()"
+        (keydown.meta.enter)="$event.preventDefault(); analyze()"
+        [readOnly]="loading() || saving()"
+        maxlength="3000"
+        placeholder="Müşteriden gelen mesajı buraya yazın veya yapıştırın…"
+      ></textarea>
+      <div class="count">
+        {{ message && message.trim().length < 5 ? 'En az 5 karakter · ' : ''
+        }}{{ message.length }} / 3000
+      </div>
+    </div>
+    <div class="samples">
+      <p class="subtle">Örnek mesajlar</p>
+      @for (example of examples; track example[0]) {
+        <button
+          class="sample"
+          type="button"
+          [disabled]="loading() || saving()"
+          (click)="setMessage(example[1])"
+        >
+          {{ example[0] }}
+        </button>
+      }
+    </div>
+    @if (loading()) {
+      <button class="secondary" type="button" (click)="cancel()">Analizi iptal et</button>
+    } @else {
+      <button class="primary run" [disabled]="message.trim().length < 5 || saving()">
+        <app-icon name="spark" />Analiz et <kbd>Ctrl ↵</kbd>
+      </button>
     }
-  </main>
-</app-layout>
+  </form>
+  <section class="card result" aria-labelledby="output-title" aria-live="polite">
+    <h2 class="row" id="output-title">
+      <span class="tile"><app-icon name="spark" /></span>Analiz sonucu
+    </h2>
+    @if (loading()) {
+      <div class="empty" role="status">
+        <span class="spinner"></span><strong>Talep analiz ediliyor…</strong>
+        <button class="text-btn" (click)="cancel()">İptal et</button>
+      </div>
+    } @else if (error()) {
+      <div class="empty" role="alert">
+        <strong>Analiz tamamlanamadı</strong>
+        <p class="error">{{ error() }}</p>
+        @if (requestId()) {
+          <small>İstek kodu: {{ requestId() }}</small>
+        }
+        <button class="secondary" (click)="analyze()">Tekrar dene</button>
+      </div>
+    } @else if (result(); as item) {
+      <div class="details" tabindex="0">
+        <div class="row badges">
+          <span class="pill">{{ labels[item.category] }}</span
+          ><span class="pill" [attr.data-level]="item.priority"
+            >{{ labels[item.priority] }} öncelik</span
+          >
+        </div>
+        <h3>{{ item.topic }}</h3>
+        <p>{{ item.summary }}</p>
+        <div class="draft">
+          <div class="row between">
+            <h3>Yanıt taslağı</h3>
+            <button type="button" class="text-btn" (click)="copyReply()">
+              <app-icon name="copy" />
+              {{ copyStatus() === 'Kopyalandı' ? 'Kopyalandı' : 'Kopyala' }}
+            </button>
+          </div>
+          @if (copyStatus() && copyStatus() !== 'Kopyalandı') {
+            <small role="status">{{ copyStatus() }}</small>
+          }
+          <p>{{ item.reply }}</p>
+        </div>
+      </div>
+      @if (saved()) {
+        <div class="pill success" role="status">
+          <app-icon name="check" />Değerlendirme kaydedildi.
+        </div>
+      } @else {
+        <button class="secondary" (click)="feedback.showModal()">
+          <app-icon name="edit" />Analizi değerlendir
+        </button>
+      }
+    } @else {
+      <div class="empty">
+        <svg class="paper" viewBox="0 0 180 136" fill="none" aria-hidden="true">
+          <ellipse cx="89" cy="72" rx="66" ry="57" fill="#f1efff" />
+          <rect
+            x="42"
+            y="36"
+            width="80"
+            height="89"
+            rx="11"
+            transform="rotate(-13 42 36)"
+            fill="#ddd9ff"
+            stroke="#c6bfff"
+          />
+          <g transform="rotate(7 90 65)">
+            <rect
+              x="58"
+              y="19"
+              width="76"
+              height="99"
+              rx="11"
+              fill="white"
+              stroke="#c4bdf9"
+              stroke-width="2"
+            />
+            <path d="M74 40h20" stroke="#7761ee" stroke-width="7" stroke-linecap="round" />
+            <path
+              d="M74 59h44M74 72h36M74 85h40M74 98h19"
+              stroke="#dcd8fd"
+              stroke-width="5"
+              stroke-linecap="round"
+            />
+          </g>
+          <path
+            d="M128 63Q131 91 156 94Q131 97 128 124Q125 97 100 94Q125 91 128 63"
+            fill="#745ef0"
+            stroke="white"
+            stroke-width="3"
+          />
+          <path
+            d="M151 50q1 12 12 13-11 1-12 13-1-12-12-13 11-1 12-13M32 16q1 10 10 11-9 1-10 11-1-10-10-11 9-1 10-11"
+            fill="#a28bff"
+          />
+        </svg>
+        <strong>Henüz analiz yok</strong>
+        <p>
+          Bir mesaj yazıp “Analiz et”e tıklayın. Özet, öncelik ve yanıt taslağı burada görünecek.
+        </p>
+      </div>
+    }
+  </section>
+</div>
+<div class="notice">
+  <app-icon name="shield" />Yanıt taslağını müşteriye göndermeden önce kontrol edin.
+</div>
+
+<dialog
+  #feedback
+  aria-labelledby="feedback-title"
+  (cancel)="saving() && $event.preventDefault()"
+  (close)="consent = false"
+>
+  <div class="row between">
+    <h2 id="feedback-title">Analizi değerlendir</h2>
+    <button class="icon-btn" [disabled]="saving()" (click)="feedback.close()" aria-label="Kapat">
+      <app-icon name="close" />
+    </button>
+  </div>
+  <form (ngSubmit)="saveFeedback(feedback)">
+    <p class="subtle">Modelin önerdiği etiketleri kontrol edin ve gerekirse düzeltin.</p>
+    <label
+      >Kategori<select name="category" [(ngModel)]="correctedCategory" [disabled]="saving()">
+        <option value="hata">Hata bildirimi</option>
+        <option value="ozellik_istegi">Özellik isteği</option>
+        <option value="soru">Soru</option>
+        <option value="diger">Diğer</option>
+      </select></label
+    >
+    <label
+      >Öncelik<select name="priority" [(ngModel)]="correctedPriority" [disabled]="saving()">
+        <option value="dusuk">Düşük</option>
+        <option value="normal">Normal</option>
+        <option value="yuksek">Yüksek</option>
+      </select></label
+    >
+    <label class="consent"
+      ><input type="checkbox" name="consent" [(ngModel)]="consent" [disabled]="saving()" />Talep
+      metninin ve etiketlerin yerel veritabanına kaydedilmesini ve yöneticiyle paylaşılmasını
+      onaylıyorum.</label
+    >
+    @if (saveError()) {
+      <div class="error" role="alert">Kaydedilemedi. Tekrar deneyin.</div>
+    }
+    <button class="primary" [disabled]="!consent || saving()">
+      {{ saving() ? 'Kaydediliyor…' : 'Değerlendirmeyi kaydet' }}
+    </button>
+  </form>
+</dialog>

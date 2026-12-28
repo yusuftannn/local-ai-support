@@ -4,9 +4,69 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 import main
+import auth
 
 client = TestClient(main.app)
 RESULT = {"category": "hata", "priority": "normal", "topic": "Video", "summary": "Video açılmıyor.", "reply": "Sahne bilgisini paylaşır mısınız?"}
+
+
+ADMIN = {"email": "admin@demo.com", "password": "Admin123!"}
+USER = {"email": "user@demo.com", "password": "User123!"}
+
+
+@pytest.fixture(autouse=True)
+def admin_session():
+    assert client.post("/api/login", json=ADMIN).status_code == 200
+    yield
+    client.post("/api/logout")
+
+
+def test_authentication_and_logout():
+    guest = TestClient(main.app)
+    for url in ["/api/feedback", "/api/users", "/api/feedback/metrics", "/api/feedback/export", "/api/me"]:
+        assert guest.get(url).status_code == 401
+    assert guest.post("/api/analyze", json={"message": "test mesajı"}).status_code == 401
+    assert guest.post("/api/feedback", json={}).status_code == 401
+    assert guest.post("/api/login", json={**USER, "password": "incorrect"}).status_code == 401
+    login = guest.post("/api/login", json={**USER, "role": "admin"})
+    assert login.json()["role"] == "user"
+    assert "HttpOnly" in login.headers["set-cookie"]
+    assert guest.get("/api/me").json() == login.json()
+    for path in ["users", "feedback/metrics", "feedback/export"]:
+        assert guest.get("/api/" + path).status_code == 403
+    token = guest.cookies[auth.COOKIE]
+    assert guest.post("/api/logout").status_code == 204
+    guest.cookies.set(auth.COOKIE, token)
+    assert guest.get("/api/me").status_code == 401
+    accounts = client.get("/api/users").json()
+    assert len(accounts) == 2 and all("password" not in account for account in accounts)
+
+
+def test_expired_session(monkeypatch):
+    token = client.cookies[auth.COOKIE]
+    monkeypatch.setitem(auth.sessions, token, (auth.sessions[token][0], 0))
+    assert client.get("/api/me").status_code == 401
+
+
+def test_personal_history_and_legacy_records(monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "FEEDBACK_DB", tmp_path / "feedback.sqlite3")
+    with main.open_feedback_db() as db:
+        db.execute("DROP INDEX idx_feedback_owner")
+        db.execute("ALTER TABLE feedback DROP COLUMN owner_email")
+        db.execute("INSERT INTO feedback VALUES (1, 'önceki', 'model', 'soru', 'soru', 'normal', 'normal', '2025-06-01')")
+    db.close()
+    operator = TestClient(main.app)
+    operator.post("/api/login", json=USER)
+    data = dict(predicted_category="hata", corrected_category="hata",
+                predicted_priority="normal", corrected_priority="normal", owner_email=ADMIN["email"])
+    for session, message in [(client, "Yönetici mesajı"), (operator, "Kullanıcı mesajı")]:
+        assert session.post("/api/feedback", json=dict(data, message=message)).status_code == 201
+    assert client.get("/api/feedback").json()["total"] == 3
+    personal = operator.get("/api/feedback", params={"owner_email": ADMIN["email"]}).json()
+    assert personal["total"] == 1
+    assert personal["items"][0]["owner_email"] == USER["email"]
+    assert operator.get("/api/feedback?search=Yönetici").json()["total"] == 0
+    operator.post("/api/logout")
 
 
 def mock_ollama(monkeypatch, status=200, data=None, error=None):

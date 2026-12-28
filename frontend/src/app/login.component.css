@@ -1,0 +1,198 @@
+.login {
+  display: grid;
+  grid-template-columns: 50% 50%;
+  min-height: 100dvh;
+  background: white;
+}
+.scenery {
+  background: #252063 url('/twilight.webp') center/100% 100% no-repeat;
+  position: relative;
+  color: white;
+  padding: clamp(32px, 5.6vh, 68px) 5.2vw;
+  display: flex;
+  flex-direction: column;
+}
+.brand {
+  font-size: 26px;
+  letter-spacing: -1px;
+}
+.brand img {
+  width: 43px;
+  box-shadow: 0 3px 20px #18125326;
+}
+.pitch {
+  margin-top: clamp(52px, 12vh, 180px);
+}
+.pitch h1 {
+  font-size: clamp(39px, 4.1vw, 74px);
+  line-height: 1.12;
+  letter-spacing: -0.045em;
+  font-weight: 650;
+}
+.pitch p {
+  max-width: 25em;
+  font-size: clamp(16px, 1.28vw, 21px);
+  line-height: 1.6;
+  color: #ecebfd;
+  margin: 22px 0 0;
+}
+.local {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: auto;
+  padding-top: 175px;
+  font-size: 14px;
+  color: #e2e1ff;
+}
+.entry {
+  display: grid;
+  place-items: center;
+  padding: 48px 36px;
+}
+.login-form {
+  width: min(100%, 404px);
+}
+h2 {
+  font-size: 35px;
+  letter-spacing: -1.35px;
+  line-height: 1.2;
+}
+h2 + p {
+  font-size: 16px;
+  margin: 10px 0 32px;
+  color: var(--muted);
+}
+form {
+  display: grid;
+  gap: 20px;
+}
+label {
+  margin-bottom: 8px;
+  font-size: 14px;
+}
+.field {
+  position: relative;
+  color: #81869c;
+}
+.field > app-icon {
+  position: absolute;
+  left: 16px;
+  top: 16px;
+}
+.field input {
+  height: 52px;
+  padding-inline: 46px;
+  font-size: 15px;
+  border-radius: 11px;
+}
+.field button {
+  position: absolute;
+  right: 5px;
+  top: 5px;
+  width: 42px;
+  height: 42px;
+}
+.submit {
+  min-height: 52px;
+  margin-top: 6px;
+  gap: 10px;
+  font-size: 16px;
+}
+h3 {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-weight: 500;
+  color: var(--muted);
+  font-size: 14px;
+  margin: 32px 0 20px;
+}
+h3:before,
+h3:after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.account {
+  display: flex;
+  width: 100%;
+  padding: 14px 16px;
+  gap: 14px;
+  justify-content: flex-start;
+  text-align: left;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  font-size: 15px;
+  transition: 0.18s;
+}
+.account + .account {
+  margin-top: 12px;
+}
+.account > app-icon {
+  margin-left: auto;
+  color: var(--muted);
+  width: 17px;
+}
+.account:hover {
+  border-color: #b6b1fd;
+  background: #fbfaff;
+  box-shadow: 0 3px 12px #26205508;
+}
+small {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+  margin-top: 1px;
+}
+@media (max-width: 850px) {
+  .login {
+    grid-template-columns: 100%;
+    grid-template-rows: auto 1fr;
+  }
+  .scenery {
+    background-size: cover;
+    background-position: 50% 75%;
+    padding: 24px max(calc(50% - 202px), 6vw);
+    min-height: clamp(108px, 18svh, 160px);
+    justify-content: center;
+    isolation: isolate;
+  }
+  .scenery:before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, #171450ba, transparent);
+    z-index: -1;
+  }
+  .pitch,
+  .local {
+    display: none;
+  }
+  .entry {
+    padding: 36px 6vw;
+    align-items: start;
+  }
+  h2 {
+    font-size: 30px;
+  }
+  h2 + p {
+    font-size: 15px;
+    margin: 6px 0 24px;
+  }
+  form {
+    gap: 16px;
+  }
+  h3 {
+    margin: 24px 0 16px;
+  }
+  .field input {
+    font-size: 16px;
+  }
+  .account {
+    padding: 11px 14px;
+  }
+}
