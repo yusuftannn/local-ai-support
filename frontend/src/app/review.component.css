@@ -1,0 +1,47 @@
+dialog {
+  width: 540px;
+  overflow-wrap: anywhere;
+}
+.message {
+  white-space: pre-wrap;
+  max-height: 20dvh;
+  overflow: auto;
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 14px;
+  margin: 12px 0;
+}
+fieldset {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  border: 0;
+  padding: 0;
+  margin: 20px 0;
+  min-width: 0;
+}
+label:first-child {
+  grid-column: 1/-1;
+}
+.actions {
+  justify-content: flex-end;
+  margin: 16px 0 24px;
+}
+h3 {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+  margin-bottom: 8px;
+}
+article {
+  font-size: 14px;
+  margin-top: 14px;
+}
+article .subtle {
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+@media (max-width: 480px) {
+  fieldset {
+    grid-template-columns: 1fr;
+  }
+}

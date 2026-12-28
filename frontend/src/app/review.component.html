@@ -1,0 +1,85 @@
+<dialog
+  #dialog
+  aria-labelledby="review-title"
+  (cancel)="saving() && $event.preventDefault()"
+  (close)="closed.emit(refresh)"
+>
+  <div class="row between">
+    <h2 id="review-title">Talep #{{ item().id }}</h2>
+    <button class="icon-btn" aria-label="Kapat" [disabled]="saving()" (click)="dialog.close()">
+      <app-icon name="close" />
+    </button>
+  </div>
+  <p class="message">{{ item().message }}</p>
+  <p class="subtle">
+    Model tahmini · {{ labels[item().predicted_category] }} ·
+    {{ labels[item().predicted_priority] }}
+  </p>
+  <form (ngSubmit)="save()">
+    <fieldset [disabled]="saving() || refresh">
+      <label
+        >Durum
+        <select name="status" [(ngModel)]="draft.status">
+          @for (key of statuses; track key) {
+            @if (key !== 'untracked' || item().status === key) {
+              <option [value]="key">{{ labels[key] }}</option>
+            }
+          }
+        </select>
+      </label>
+      <label
+        >Kategori
+        <select name="category" [(ngModel)]="draft.corrected_category">
+          @for (key of ['hata', 'ozellik_istegi', 'soru', 'diger']; track key) {
+            <option [value]="key">{{ labels[key] }}</option>
+          }
+        </select>
+      </label>
+      <label
+        >Öncelik
+        <select name="priority" [(ngModel)]="draft.corrected_priority">
+          @for (key of ['dusuk', 'normal', 'yuksek']; track key) {
+            <option [value]="key">{{ labels[key] }}</option>
+          }
+        </select>
+      </label>
+    </fieldset>
+    @if (error()) {
+      <p role="alert" class="error">{{ error() }}</p>
+    }
+    <div class="row actions">
+      <button type="button" class="secondary" [disabled]="saving()" (click)="dialog.close()">
+        {{ refresh ? 'Listeyi yenile' : 'Vazgeç' }}
+      </button>
+      @if (!refresh) {
+        <button class="primary" [disabled]="!changed() || saving()">
+          {{ saving() ? 'Kaydediliyor…' : 'Kaydet' }}
+        </button>
+      }
+    </div>
+  </form>
+  <h3>Değişiklik geçmişi</h3>
+  @if (historyError()) {
+    <p class="subtle" role="alert">
+      Geçmiş alınamadı. <button (click)="loadHistory()">Tekrar dene</button>
+    </p>
+  } @else if (history(); as entries) {
+    @for (entry of entries; track entry.version) {
+      <article>
+        <p class="subtle">{{ entry.actor_email }} · {{ date(entry.changed_at) }}</p>
+        @for (field of fields; track field.key) {
+          @if (entry.changes[field.key]; as change) {
+            <p>
+              {{ field.title }} · {{ labels[change.before] }} →
+              <strong>{{ labels[change.after] }}</strong>
+            </p>
+          }
+        }
+      </article>
+    } @empty {
+      <p class="subtle">Henüz değişiklik yapılmadı.</p>
+    }
+  } @else {
+    <p role="status" class="subtle">Geçmiş yükleniyor…</p>
+  }
+</dialog>

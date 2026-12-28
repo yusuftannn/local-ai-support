@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Path as PathParam, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
@@ -128,25 +128,31 @@ class AnalysisRequest(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
+Category = Literal["hata", "ozellik_istegi", "soru", "diger"]
+Priority = Literal["dusuk", "normal", "yuksek"]
+Status = Literal["open", "in_progress", "resolved", "untracked"]
+
+
 class AnalysisResult(BaseModel):
-    category: Literal["hata", "ozellik_istegi", "soru", "diger"]
-    priority: Literal["dusuk", "normal", "yuksek"]
+    category: Category
+    priority: Priority
     topic: str = Field(min_length=1, max_length=120)
     summary: str = Field(min_length=1, max_length=600)
     reply: str = Field(min_length=1, max_length=1200)
 
 
-class FeedbackRequest(BaseModel):
-    message: str = Field(min_length=5, max_length=3000)
-    predicted_category: Literal["hata", "ozellik_istegi", "soru", "diger"]
-    corrected_category: Literal["hata", "ozellik_istegi", "soru", "diger"]
-    predicted_priority: Literal["dusuk", "normal", "yuksek"]
-    corrected_priority: Literal["dusuk", "normal", "yuksek"]
+class FeedbackRequest(AnalysisRequest):
+    predicted_category: Category
+    corrected_category: Category
+    predicted_priority: Priority
+    corrected_priority: Priority
 
-    @field_validator("message", mode="before")
-    @classmethod
-    def clean_message(cls, value):
-        return value.strip() if isinstance(value, str) else value
+
+class ReviewUpdate(BaseModel, extra="forbid"):
+    version: int = Field(ge=1, strict=True)
+    status: Status
+    corrected_category: Category
+    corrected_priority: Priority
 
 
 SYSTEM_PROMPT = """Müşteri destek taleplerini analiz et. Türkçe yaz.
@@ -269,17 +275,34 @@ def open_feedback_db():
         predicted_priority TEXT NOT NULL,
         corrected_priority TEXT NOT NULL,
         created_at TEXT NOT NULL,
-        owner_email TEXT
+        owner_email TEXT,
+        status TEXT NOT NULL DEFAULT 'untracked',
+        version INTEGER NOT NULL DEFAULT 1
     )""")
-    # Earlier feedback has no verified owner and stays visible to admins only.
-    def needs_owner():
-        return not any(row["name"] == "owner_email" for row in connection.execute("PRAGMA table_info(feedback)"))
+    # Older records have no verified status or, in the first schema, owner.
+    additions = {
+        "owner_email": "TEXT",
+        "status": "TEXT NOT NULL DEFAULT 'untracked'",
+        "version": "INTEGER NOT NULL DEFAULT 1",
+    }
 
-    if needs_owner():
+    def missing_columns():
+        return additions.keys() - {row["name"] for row in connection.execute("PRAGMA table_info(feedback)")}
+
+    if missing_columns():
         with connection:
             connection.execute("BEGIN IMMEDIATE")
-            if needs_owner():
-                connection.execute("ALTER TABLE feedback ADD COLUMN owner_email TEXT")
+            for column in missing_columns():
+                connection.execute(f"ALTER TABLE feedback ADD COLUMN {column} {additions[column]}")
+    connection.execute("""CREATE TABLE IF NOT EXISTS feedback_changes (
+        feedback_id INTEGER NOT NULL REFERENCES feedback(id),
+        version INTEGER NOT NULL,
+        actor_email TEXT NOT NULL,
+        changed_at TEXT NOT NULL,
+        changes TEXT NOT NULL,
+        PRIMARY KEY (feedback_id, version)
+    )""")
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback (status, corrected_priority)")
     connection.execute("CREATE INDEX IF NOT EXISTS idx_feedback_owner ON feedback (owner_email, id DESC)")
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_feedback_created_at ON feedback (id DESC)"
@@ -292,21 +315,27 @@ def open_feedback_db():
 
 
 def feedback_filter_clause(
-    search: str,
-    category: str | None,
-    priority: str | None,
-    date_from: date | None,
-    date_to: date | None,
-    owner: str | None = None,
+    user: User = Depends(current_user),
+    search: str = Query(default="", max_length=200),
+    category: Category | None = None,
+    priority: Priority | None = None,
+    status: Status | Literal["active"] | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
 ) -> tuple[str, list[str]]:
     if date_from is not None and date_to is not None and date_from > date_to:
         raise HTTPException(422, "Başlangıç tarihi bitiş tarihinden sonra olamaz.")
 
     conditions = []
     parameters = []
-    if owner:
+    if user.role != "admin":
         conditions.append("owner_email = ?")
-        parameters.append(owner)
+        parameters.append(user.email)
+    if status == "active":
+        conditions.append("status IN ('open', 'in_progress')")
+    elif status is not None:
+        conditions.append("status = ?")
+        parameters.append(status)
     search_term = search.strip()
     if search_term:
         escaped_search = (
@@ -326,7 +355,7 @@ def feedback_filter_clause(
         start = datetime.combine(date_from, datetime_time.min, tzinfo=timezone.utc)
         conditions.append("created_at >= ?")
         parameters.append(start.isoformat())
-    if date_to is not None:
+    if date_to is not None and date_to < date.max:
         end = datetime.combine(date_to + timedelta(days=1), datetime_time.min, tzinfo=timezone.utc)
         conditions.append("created_at < ?")
         parameters.append(end.isoformat())
@@ -336,46 +365,24 @@ def feedback_filter_clause(
 
 @app.get("/api/feedback")
 def list_feedback(
-    user: User = Depends(current_user),
+    filters: tuple[str, list[str]] = Depends(feedback_filter_clause),
     limit: int = Query(default=10, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
-    search: str = Query(default="", max_length=200),
-    category: Literal["hata", "ozellik_istegi", "soru", "diger"] | None = None,
-    priority: Literal["dusuk", "normal", "yuksek"] | None = None,
-    date_from: date | None = None,
-    date_to: date | None = None,
 ):
-    where_clause, parameters = feedback_filter_clause(
-        search, category, priority, date_from, date_to,
-        owner=user.email if user.role != "admin" else None,
-    )
+    where_clause, parameters = filters
     with closing(open_feedback_db()) as connection:
+        connection.execute("BEGIN")
         total = connection.execute(
             f"SELECT COUNT(*) FROM feedback {where_clause}", parameters
         ).fetchone()[0]
         rows = connection.execute(
             f"""SELECT
-                message, model, predicted_category, corrected_category,
+                id, version, status, message, model, predicted_category, corrected_category,
                 predicted_priority, corrected_priority, created_at, owner_email
                 FROM feedback {where_clause} ORDER BY id DESC LIMIT ? OFFSET ?""",
             (*parameters, limit, offset),
         ).fetchall()
-    return {
-        "total": total,
-        "items": [
-            {
-                "message": row["message"],
-                "model": row["model"],
-                "predicted_category": row["predicted_category"],
-                "corrected_category": row["corrected_category"],
-                "predicted_priority": row["predicted_priority"],
-                "corrected_priority": row["corrected_priority"],
-                "created_at": row["created_at"],
-                "owner_email": row["owner_email"],
-            }
-            for row in rows
-        ]
-    }
+    return {"total": total, "items": [dict(row) for row in rows]}
 
 
 @app.post("/api/feedback", status_code=201)
@@ -384,8 +391,8 @@ def save_feedback(body: FeedbackRequest, user: User = Depends(current_user)):
         connection.execute(
             """INSERT INTO feedback (
                 message, model, predicted_category, corrected_category,
-                predicted_priority, corrected_priority, created_at, owner_email
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                predicted_priority, corrected_priority, created_at, owner_email, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open')""",
             (
                 body.message,
                 MODEL,
@@ -401,9 +408,85 @@ def save_feedback(body: FeedbackRequest, user: User = Depends(current_user)):
     return {"saved": True}
 
 
+def accessible_feedback(connection: sqlite3.Connection, feedback_id: int, user: User) -> sqlite3.Row:
+    row = connection.execute(
+        """SELECT owner_email, version, status, corrected_category, corrected_priority
+           FROM feedback WHERE id = ?""",
+        (feedback_id,),
+    ).fetchone()
+    if row is None or (user.role != "admin" and row["owner_email"] != user.email):
+        raise HTTPException(404, "Kayıt bulunamadı.")
+    return row
+
+
+@app.put("/api/feedback/{feedback_id}/review")
+def update_review(
+    body: ReviewUpdate,
+    feedback_id: int = PathParam(ge=1, le=2**63 - 1),
+    user: User = Depends(current_user),
+):
+    with closing(open_feedback_db()) as connection, connection:
+        # Check the version and append the history under the same write lock.
+        connection.execute("BEGIN IMMEDIATE")
+        row = accessible_feedback(connection, feedback_id, user)
+        if row["version"] != body.version:
+            raise HTTPException(409, "Kayıt değişti. Güncel kaydı açıp tekrar deneyin.")
+        if body.status == "untracked" and row["status"] != "untracked":
+            raise HTTPException(422, "Takibe alınan bir talebin durumu boş bırakılamaz.")
+        changes = {
+            field: {"before": row[field], "after": value}
+            for field, value in body.model_dump(exclude={"version"}).items()
+            if row[field] != value
+        }
+        if not changes:
+            return {"version": body.version}
+        connection.execute(
+            """UPDATE feedback SET corrected_category = ?, corrected_priority = ?,
+               status = ?, version = version + 1 WHERE id = ?""",
+            (body.corrected_category, body.corrected_priority, body.status, feedback_id),
+        )
+        connection.execute(
+            """INSERT INTO feedback_changes (feedback_id, version, actor_email, changed_at, changes)
+               VALUES (?, ?, ?, ?, ?)""",
+            (feedback_id, body.version + 1, user.email, datetime.now(timezone.utc).isoformat(),
+             json.dumps(changes)),
+        )
+    return {"version": body.version + 1}
+
+
+@app.get("/api/feedback/{feedback_id}/changes")
+def feedback_changes(
+    feedback_id: int = PathParam(ge=1, le=2**63 - 1),
+    user: User = Depends(current_user),
+):
+    with closing(open_feedback_db()) as connection:
+        accessible_feedback(connection, feedback_id, user)
+        rows = connection.execute(
+            """SELECT version, actor_email, changed_at, changes FROM feedback_changes
+               WHERE feedback_id = ? ORDER BY version DESC""", (feedback_id,),
+        ).fetchall()
+    return [{**row, "changes": json.loads(row["changes"])} for row in rows]
+
+
+@app.get("/api/feedback/workload", dependencies=[Depends(require_admin)])
+def feedback_workload():
+    # Operational counts span models, even if the configured model changes.
+    with closing(open_feedback_db()) as connection:
+        row = connection.execute("""SELECT
+            COUNT(*) FILTER (WHERE status = 'open') AS open,
+            COUNT(*) FILTER (WHERE status = 'in_progress') AS in_progress,
+            COUNT(*) FILTER (WHERE status = 'resolved') AS resolved,
+            COUNT(*) FILTER (WHERE status = 'untracked') AS untracked,
+            COUNT(*) FILTER (WHERE status IN ('open', 'in_progress')
+                              AND corrected_priority = 'yuksek') AS urgent
+            FROM feedback""").fetchone()
+    return dict(row)
+
+
 @app.get("/api/feedback/metrics", dependencies=[Depends(require_admin)])
 def feedback_metrics():
     with closing(open_feedback_db()) as connection:
+        connection.execute("BEGIN")
         row = connection.execute("""SELECT
             COUNT(*) AS total,
             SUM(predicted_category = corrected_category) AS category_correct,
@@ -440,25 +523,19 @@ def csv_safe(value: str) -> str:
 
 @app.get("/api/feedback/export", dependencies=[Depends(require_admin)])
 def export_feedback(
-    search: str = Query(default="", max_length=200),
-    category: Literal["hata", "ozellik_istegi", "soru", "diger"] | None = None,
-    priority: Literal["dusuk", "normal", "yuksek"] | None = None,
-    date_from: date | None = None,
-    date_to: date | None = None,
+    filters: tuple[str, list[str]] = Depends(feedback_filter_clause),
 ):
-    where_clause, parameters = feedback_filter_clause(
-        search, category, priority, date_from, date_to
-    )
+    where_clause, parameters = filters
     with closing(open_feedback_db()) as connection:
         rows = connection.execute("""SELECT
             message, model, predicted_category, corrected_category,
-            predicted_priority, corrected_priority, created_at
+            predicted_priority, corrected_priority, created_at, status
             FROM feedback """ + where_clause + " ORDER BY id", parameters).fetchall()
     output = io.StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow((
         "message", "model", "predicted_category", "corrected_category",
-        "predicted_priority", "corrected_priority", "created_at",
+        "predicted_priority", "corrected_priority", "created_at", "status",
     ))
     for row in rows:
         writer.writerow([csv_safe(value) for value in row])

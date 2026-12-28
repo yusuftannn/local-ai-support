@@ -108,7 +108,7 @@
       </div>
       @if (saved()) {
         <div class="pill success" role="status">
-          <app-icon name="check" />Değerlendirme kaydedildi.
+          <app-icon name="check" />Talep kaydedildi. Durumu açık.
         </div>
       } @else {
         <button class="secondary" (click)="feedback.showModal()">
@@ -184,7 +184,10 @@
     </button>
   </div>
   <form (ngSubmit)="saveFeedback(feedback)">
-    <p class="subtle">Modelin önerdiği etiketleri kontrol edin ve gerekirse düzeltin.</p>
+    <p class="subtle">
+      Etiketleri kontrol edin. Talep açık olarak kaydedilir. Sonraki değişikliklerde işlem yapanın
+      e-posta adresi ve değişiklik zamanı da kaydedilir.
+    </p>
     <label
       >Kategori<select name="category" [(ngModel)]="correctedCategory" [disabled]="saving()">
         <option value="hata">Hata bildirimi</option>

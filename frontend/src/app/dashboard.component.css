@@ -1,3 +1,46 @@
+.workload .row {
+  flex-wrap: wrap;
+}
+.model-title {
+  margin: 28px 0 16px;
+}
+.counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 10px;
+  margin-top: 18px;
+}
+.counts a,
+.urgent {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 550;
+}
+.urgent {
+  color: var(--primary);
+}
+.urgent:hover {
+  text-decoration: underline;
+}
+.counts a {
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg);
+}
+.counts strong {
+  margin-left: auto;
+  font-size: 18px;
+}
+.counts a:hover {
+  background: var(--soft);
+  color: var(--primary);
+}
+.counts app-icon {
+  color: var(--muted);
+  width: 16px;
+}
 .stats,
 .charts {
   display: grid;

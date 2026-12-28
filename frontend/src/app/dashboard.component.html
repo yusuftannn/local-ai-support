@@ -1,10 +1,41 @@
 <div class="page-head">
   <div>
     <h1>Yönetim paneli</h1>
-    <p>Aktif model için ekibin kaydettiği değerlendirmeler.</p>
+    <p>Ekibin talep durumu ve model değerlendirmeleri.</p>
   </div>
   <a routerLink="/" class="primary"><app-icon name="spark" />Yeni analiz</a>
 </div>
+@if (workload(); as counts) {
+  <section class="card workload">
+    <div class="row between">
+      <h2>Talep durumu</h2>
+      <a
+        class="urgent"
+        routerLink="/history"
+        [queryParams]="{ status: 'active', priority: 'yuksek' }"
+      >
+        {{
+          counts.urgent
+            ? counts.urgent + ' yüksek öncelikli talep çözüm bekliyor'
+            : 'Çözüm bekleyen yüksek öncelikli talep yok'
+        }}
+        <app-icon name="arrow" />
+      </a>
+    </div>
+    <div class="counts">
+      @for (status of statuses; track status) {
+        <a routerLink="/history" [queryParams]="{ status }">
+          <span>{{ labels[status] }}</span
+          ><strong>{{ counts[status] }}</strong>
+          <app-icon name="right" />
+        </a>
+      }
+    </div>
+  </section>
+} @else if (workload() === null) {
+  <p class="error" role="alert">Talep durumları yüklenemedi.</p>
+}
+<h2 class="model-title">Aktif modelin değerlendirmeleri</h2>
 @if (metrics(); as data) {
   <section class="stats">
     @for (stat of stats; track stat.field) {

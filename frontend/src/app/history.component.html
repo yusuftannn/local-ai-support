@@ -4,8 +4,8 @@
     <p>
       {{
         admin
-          ? 'Ekibin kaydettiği talepler ve etiket düzeltmeleri.'
-          : 'Kaydetmeyi onayladığınız talepler ve değerlendirmeleriniz.'
+          ? 'Ekibin taleplerini takip edin, durum ve etiketleri güncelleyin.'
+          : 'Kaydettiğiniz talepleri takip edin, durum ve etiketleri güncelleyin.'
       }}
     </p>
   </div>
@@ -33,6 +33,15 @@
       <app-icon name="filter" />{{ filtersOpen ? 'Filtreleri gizle' : 'Filtreler' }}
     </button>
     <label
+      >Durum
+      <select name="status" [(ngModel)]="status" (ngModelChange)="workloadChanged()">
+        <option value="">Tüm durumlar</option>
+        @for (key of statuses; track key) {
+          <option [value]="key">{{ labels[key] }}</option>
+        }
+      </select>
+    </label>
+    <label
       >Kategori<select name="category" [(ngModel)]="category" (ngModelChange)="filterChanged()">
         <option value="">Tüm kategoriler</option>
         <option value="hata">Hata bildirimi</option>
@@ -42,7 +51,7 @@
       </select></label
     >
     <label
-      >Öncelik<select name="priority" [(ngModel)]="priority" (ngModelChange)="filterChanged()">
+      >Öncelik<select name="priority" [(ngModel)]="priority" (ngModelChange)="workloadChanged()">
         <option value="">Tüm öncelikler</option>
         <option value="yuksek">Yüksek</option>
         <option value="normal">Normal</option>
@@ -66,7 +75,7 @@
   </form>
   <div class="row between toolbar">
     <span role="status">{{ loading() ? 'Yükleniyor…' : total() + ' kayıt' }}</span>
-    @if (search || category || priority || dateFrom || dateTo) {
+    @if (hasFilters()) {
       <button (click)="clear()">Filtreleri temizle</button>
     }
   </div>
@@ -80,7 +89,7 @@
   } @else if (!items().length && !loading()) {
     <div class="empty">
       <span class="tile"><app-icon name="history" /></span>
-      @if (search || category || priority || dateFrom || dateTo) {
+      @if (hasFilters()) {
         <strong>Eşleşen kayıt bulunamadı.</strong>
       } @else {
         <strong>Henüz kayıt yok.</strong>
@@ -95,10 +104,11 @@
           <th>Mesaj</th>
           <th>Model tahmini</th>
           <th>Kaydedilen etiketler</th>
+          <th>Durum</th>
         </tr>
       </thead>
       <tbody>
-        @for (item of items(); track item) {
+        @for (item of items(); track item.id) {
           <tr>
             <td>
               {{ date(item.created_at) }}
@@ -127,6 +137,17 @@
                 labels[item.corrected_priority]
               }}</span>
             </td>
+            <td>
+              <b>Durum</b>
+              <span class="state" [attr.data-status]="item.status">{{ labels[item.status] }}</span>
+              <button
+                class="edit"
+                (click)="selected.set(item)"
+                [attr.aria-label]="'Talep #' + item.id + ' düzenle ve geçmişi gör'"
+              >
+                <app-icon name="edit" />Düzenle
+              </button>
+            </td>
           </tr>
         }
       </tbody>
@@ -152,3 +173,6 @@
     }
   }
 </section>
+@if (selected(); as item) {
+  <app-review [item]="item" (closed)="reviewClosed($event)" />
+}

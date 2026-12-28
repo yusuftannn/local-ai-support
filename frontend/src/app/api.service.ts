@@ -10,7 +10,16 @@ export const labels: Record<string, string> = {
   dusuk: 'Düşük',
   normal: 'Normal',
   yuksek: 'Yüksek',
+  open: 'Açık',
+  in_progress: 'İşlemde',
+  resolved: 'Çözüldü',
+  untracked: 'Durum belirtilmedi',
+  active: 'Açık ve işlemde',
 };
+
+export const statuses = ['open', 'in_progress', 'resolved', 'untracked'] as const;
+export type Status = (typeof statuses)[number];
+export type Workload = Record<Status | 'urgent', number>;
 
 export interface AnalysisResult {
   category: 'hata' | 'ozellik_istegi' | 'soru' | 'diger';
@@ -35,15 +44,37 @@ export interface Health {
   model_ready: boolean;
 }
 
-export interface FeedbackItem {
+export interface Review {
+  version: number;
+  status: Status;
+  corrected_category: AnalysisResult['category'];
+  corrected_priority: AnalysisResult['priority'];
+}
+
+export interface ReviewChange {
+  version: number;
+  actor_email: string;
+  changed_at: string;
+  changes: Partial<Record<Exclude<keyof Review, 'version'>, { before: string; after: string }>>;
+}
+
+export interface FeedbackItem extends Review {
+  id: number;
   owner_email: string | null;
   message: string;
   model: string;
   predicted_category: string;
-  corrected_category: string;
   predicted_priority: string;
-  corrected_priority: string;
   created_at: string;
+}
+
+export interface FeedbackFilters {
+  search: string;
+  category: string;
+  priority: string;
+  status: string;
+  date_from: string;
+  date_to: string;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -69,6 +100,18 @@ export class ApiService {
     return this.http.get<Metrics>('/api/feedback/metrics');
   }
 
+  workload() {
+    return this.http.get<Workload>('/api/feedback/workload');
+  }
+
+  updateReview(id: number, review: Review) {
+    return this.http.put<{ version: number }>(`/api/feedback/${id}/review`, review);
+  }
+
+  changes(id: number) {
+    return this.http.get<ReviewChange[]>(`/api/feedback/${id}/changes`);
+  }
+
   saveFeedback(payload: {
     message: string;
     predicted_category: string;
@@ -82,47 +125,22 @@ export class ApiService {
   feedback(
     limit: number,
     offset: number,
-    search: string,
-    category: string,
-    priority: string,
-    dateFrom: string,
-    dateTo: string,
+    filters: FeedbackFilters,
   ): Observable<{ total: number; items: FeedbackItem[] }> {
-    let params = this.feedbackFilterParams(search, category, priority, dateFrom, dateTo)
-      .set('limit', limit)
-      .set('offset', offset);
+    const params = this.feedbackFilterParams(filters).set('limit', limit).set('offset', offset);
     return this.http.get<{ total: number; items: FeedbackItem[] }>('/api/feedback', { params });
   }
 
-  feedbackExportUrl(
-    search: string,
-    category: string,
-    priority: string,
-    dateFrom: string,
-    dateTo: string,
-  ) {
-    const query = this.feedbackFilterParams(
-      search,
-      category,
-      priority,
-      dateFrom,
-      dateTo,
-    ).toString();
+  feedbackExportUrl(filters: FeedbackFilters) {
+    const query = this.feedbackFilterParams(filters).toString();
     return query ? `/api/feedback/export?${query}` : '/api/feedback/export';
   }
 
-  private feedbackFilterParams(
-    search: string,
-    category: string,
-    priority: string,
-    dateFrom: string,
-    dateTo: string,
-  ) {
-    let params = new HttpParams().set('search', search);
-    if (category) params = params.set('category', category);
-    if (priority) params = params.set('priority', priority);
-    if (dateFrom) params = params.set('date_from', dateFrom);
-    if (dateTo) params = params.set('date_to', dateTo);
+  private feedbackFilterParams(filters: FeedbackFilters) {
+    let params = new HttpParams();
+    for (const [key, value] of Object.entries(filters)) {
+      if (value) params = params.set(key, value);
+    }
     return params;
   }
 }

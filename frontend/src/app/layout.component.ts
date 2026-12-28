@@ -24,7 +24,12 @@ import { ApiService } from './api.service';
               <a
                 [routerLink]="item.path"
                 routerLinkActive="active"
-                [routerLinkActiveOptions]="{ exact: true }"
+                [routerLinkActiveOptions]="{
+                  paths: 'exact',
+                  queryParams: 'ignored',
+                  matrixParams: 'ignored',
+                  fragment: 'ignored',
+                }"
                 ariaCurrentWhenActive="page"
                 (click)="drawer.close()"
               >
