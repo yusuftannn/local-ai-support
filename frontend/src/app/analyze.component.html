@@ -178,7 +178,7 @@
   #feedback
   aria-labelledby="feedback-title"
   (cancel)="saving() && $event.preventDefault()"
-  (close)="consent = false"
+  (close)="resetConsent()"
 >
   <div class="row between">
     <h2 id="feedback-title">Analizi değerlendir</h2>
@@ -211,11 +211,39 @@
       metninin ve etiketlerin yerel veritabanına kaydedilmesini ve yöneticiyle paylaşılmasını
       onaylıyorum.</label
     >
+    <label class="consent">
+      <input
+        type="checkbox"
+        name="includeAnalysis"
+        [(ngModel)]="includeAnalysis"
+        [disabled]="saving()"
+      />
+      Konu, özet ve yanıt taslağını da kaydet ve yöneticiyle paylaş (isteğe bağlı).
+    </label>
+    @if (duplicate(); as existing) {
+      <div class="duplicate" role="alert">
+        Aynı mesajla kaydettiğiniz bir talep var.
+        <a
+          routerLink="/history"
+          [queryParams]="{ ticket: existing.id }"
+          target="_blank"
+          rel="noopener"
+        >
+          #{{ existing.id }} · {{ labels[existing.status] }} — Yeni sekmede aç
+        </a>
+      </div>
+    }
     @if (saveError()) {
       <div class="error" role="alert">{{ saveError() }}</div>
     }
     <button class="primary" [disabled]="!consent || saving()">
-      {{ saving() ? 'Kaydediliyor…' : 'Değerlendirmeyi kaydet' }}
+      {{
+        saving()
+          ? 'Kaydediliyor…'
+          : duplicate()
+            ? 'Ayrı talep olarak kaydet'
+            : 'Değerlendirmeyi kaydet'
+      }}
     </button>
   </form>
 </dialog>

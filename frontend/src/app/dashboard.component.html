@@ -7,15 +7,24 @@
 </div>
 @if (workload(); as counts) {
   <section class="card workload">
-    <div class="row between">
-      <h2>Talep durumu</h2>
+    <h2>Talep durumu</h2>
+    <div class="row alerts">
       <a
         class="urgent"
         [class.late]="counts.overdue > 0"
         routerLink="/history"
         [queryParams]="{ status: 'overdue' }"
       >
-        {{ counts.overdue ? counts.overdue + ' talebin süresi geçti' : 'Süresi geçen talep yok' }}
+        Süresi geçen · {{ counts.overdue }}
+        <app-icon name="arrow" />
+      </a>
+      <a
+        class="urgent"
+        [class.soon]="counts.due_soon > 0"
+        routerLink="/history"
+        [queryParams]="{ status: 'due_soon' }"
+      >
+        Son 1 saate giren · {{ counts.due_soon }}
         <app-icon name="arrow" />
       </a>
       <a
@@ -23,11 +32,7 @@
         routerLink="/history"
         [queryParams]="{ status: 'active', priority: 'yuksek' }"
       >
-        {{
-          counts.urgent
-            ? counts.urgent + ' yüksek öncelikli talep çözüm bekliyor'
-            : 'Çözüm bekleyen yüksek öncelikli talep yok'
-        }}
+        Yüksek öncelikli ve aktif · {{ counts.urgent }}
         <app-icon name="arrow" />
       </a>
     </div>
@@ -57,6 +62,23 @@
       </article>
     }
   </section>
+  @if (data.evaluated_count) {
+    <section class="card corrections">
+      <h2>Operatör düzeltmeleri</h2>
+      <p class="subtle">
+        İlgili talepleri görmek için bir grubu seçin. Bir talep birden fazla grupta yer alabilir.
+      </p>
+      <div class="counts">
+        @for (key of disagreementKeys; track key) {
+          <a routerLink="/history" [queryParams]="{ disagreement: key }">
+            <span>{{ disagreements[key] }}</span>
+            <strong>{{ data.disagreements[key] }}</strong>
+            <app-icon name="right" />
+          </a>
+        }
+      </div>
+    </section>
+  }
   <section class="charts">
     @for (chart of charts; track chart.field) {
       <article class="card">

@@ -154,6 +154,19 @@ dialog form {
   gap: 10px;
   font-weight: 450;
 }
+.duplicate {
+  background: #fff2d7;
+  color: #794809;
+  padding: 12px;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.duplicate a {
+  display: block;
+  margin-top: 6px;
+  text-decoration: underline;
+  font-weight: 600;
+}
 .switch {
   display: none;
 }

@@ -1,5 +1,16 @@
-.workload .row {
+.alerts {
   flex-wrap: wrap;
+  gap: 12px 24px;
+  margin-top: 14px;
+}
+.urgent.soon {
+  color: #89530c;
+}
+.corrections {
+  margin-bottom: 22px;
+}
+.corrections p {
+  margin-top: 6px;
 }
 .model-title {
   margin: 28px 0 16px;

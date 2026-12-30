@@ -11,6 +11,18 @@ dialog {
   padding: 14px;
   margin: 12px 0;
 }
+details {
+  margin-top: 12px;
+  font-size: 14px;
+}
+summary {
+  color: var(--primary);
+  cursor: pointer;
+  font-weight: 600;
+}
+details p {
+  margin-top: 10px;
+}
 fieldset {
   display: grid;
   grid-template-columns: 1fr 1fr;

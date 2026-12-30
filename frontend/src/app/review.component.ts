@@ -37,6 +37,7 @@ export class ReviewComponent {
   readonly historyError = signal(false);
   readonly saving = signal(false);
   readonly error = signal('');
+  readonly copyStatus = signal('');
   refresh = false;
   note = '';
   draft!: Review;
@@ -49,6 +50,17 @@ export class ReviewComponent {
 
   ngAfterViewInit() {
     this.dialog().nativeElement.showModal();
+  }
+
+  async copyReply() {
+    const reply = this.item().reply;
+    if (!reply) return;
+    try {
+      await navigator.clipboard.writeText(reply);
+      this.copyStatus.set('Taslak kopyalandı.');
+    } catch {
+      this.copyStatus.set('Metni elle seçip kopyalayın.');
+    }
   }
 
   loadHistory() {

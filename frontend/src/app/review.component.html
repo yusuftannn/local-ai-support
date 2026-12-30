@@ -15,6 +15,22 @@
     Model tahmini · {{ labels[item().predicted_category] }} ·
     {{ labels[item().predicted_priority] }}
   </p>
+  @if (item().topic) {
+    <details>
+      <summary>Kaydedilen analiz · {{ item().topic }}</summary>
+      <p class="note-text">{{ item().summary }}</p>
+      <div class="row between">
+        <strong>Yanıt taslağı</strong>
+        <button type="button" class="pill" (click)="copyReply()">
+          <app-icon name="copy" />Kopyala
+        </button>
+      </div>
+      <p class="note-text">{{ item().reply }}</p>
+      <p class="subtle" role="status">
+        {{ copyStatus() || 'Göndermeden önce taslağı kontrol edin.' }}
+      </p>
+    </details>
+  }
   <form (ngSubmit)="save()">
     <fieldset [disabled]="saving() || refresh">
       <label

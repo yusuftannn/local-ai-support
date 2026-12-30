@@ -55,6 +55,7 @@ SLA_LOW_HOURS = positive_env_int("SLA_LOW_HOURS", "72")
 logger = logging.getLogger("ai_talep_paneli")
 rate_limit_lock = threading.Lock()
 rate_limit_buckets: dict[str, list[float]] = {}
+feedback_setup_lock = threading.Lock()
 
 
 @asynccontextmanager
@@ -138,12 +139,15 @@ Priority = Literal["dusuk", "normal", "yuksek"]
 Status = Literal["open", "in_progress", "resolved", "untracked"]
 
 
-class AnalysisResult(BaseModel):
-    category: Category
-    priority: Priority
+class AnalysisText(BaseModel):
     topic: str = Field(min_length=1, max_length=120)
     summary: str = Field(min_length=1, max_length=600)
     reply: str = Field(min_length=1, max_length=1200)
+
+
+class AnalysisResult(AnalysisText):
+    category: Category
+    priority: Priority
 
 
 class FeedbackRequest(AnalysisRequest):
@@ -151,6 +155,7 @@ class FeedbackRequest(AnalysisRequest):
     corrected_category: Category
     predicted_priority: Priority
     corrected_priority: Priority
+    analysis: AnalysisText | None = None
 
 
 class ReviewUpdate(BaseModel, extra="forbid"):
@@ -274,11 +279,27 @@ def search_key(value: str) -> str:
     return text.replace("i\u0307", "i").translate(TURKISH_LETTERS)
 
 
-def open_feedback_db():
+def message_key(value: str) -> str:
+    return " ".join(search_key(value).split())
+
+
+def open_feedback_db() -> sqlite3.Connection:
     FEEDBACK_DB.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(FEEDBACK_DB, timeout=10)
-    connection.row_factory = sqlite3.Row
-    connection.create_function("search_key", 1, search_key, deterministic=True)
+    try:
+        connection.row_factory = sqlite3.Row
+        connection.create_function("search_key", 1, search_key, deterministic=True)
+        connection.create_function("message_key", 1, message_key, deterministic=True)
+        # Concurrent dashboard requests can race when SQLite first switches to WAL.
+        with feedback_setup_lock:
+            initialize_feedback_db(connection)
+        return connection
+    except Exception:
+        connection.close()
+        raise
+
+
+def initialize_feedback_db(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA journal_mode=WAL")
     connection.execute("PRAGMA synchronous=NORMAL")
     connection.execute("PRAGMA busy_timeout=10000")
@@ -291,6 +312,9 @@ def open_feedback_db():
         predicted_priority TEXT NOT NULL,
         corrected_priority TEXT NOT NULL,
         created_at TEXT NOT NULL,
+        topic TEXT,
+        summary TEXT,
+        reply TEXT,
         owner_email TEXT,
         status TEXT NOT NULL DEFAULT 'untracked',
         version INTEGER NOT NULL DEFAULT 1
@@ -307,6 +331,9 @@ def open_feedback_db():
     # Names and types here are fixed by the application, never by request data.
     additions = {
         "feedback": {
+            "topic": "TEXT",
+            "summary": "TEXT",
+            "reply": "TEXT",
             "owner_email": "TEXT",
             "status": "TEXT NOT NULL DEFAULT 'untracked'",
             "version": "INTEGER NOT NULL DEFAULT 1",
@@ -334,6 +361,8 @@ def open_feedback_db():
     )""")
     connection.execute("CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback (status, corrected_priority)")
     connection.execute("CREATE INDEX IF NOT EXISTS idx_feedback_owner ON feedback (owner_email, id DESC)")
+    connection.execute("""CREATE INDEX IF NOT EXISTS idx_feedback_active_owner
+        ON feedback (owner_email, id DESC) WHERE status IN ('open', 'in_progress')""")
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_feedback_created_at ON feedback (id DESC)"
     )
@@ -341,7 +370,6 @@ def open_feedback_db():
         "CREATE INDEX IF NOT EXISTS idx_feedback_corrected_labels "
         "ON feedback (corrected_category, corrected_priority)"
     )
-    return connection
 
 
 # Use the same UTC instant for the count and the page, even at a deadline.
@@ -355,7 +383,9 @@ FEEDBACK_QUEUE = f"""
             END)
         END AS due_at FROM feedback
     ), queue AS (
-        SELECT *, COALESCE(due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', ?), 0) AS overdue
+        SELECT *, COALESCE(due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', ?1), 0) AS overdue,
+            COALESCE(due_at > strftime('%Y-%m-%dT%H:%M:%fZ', ?1)
+                AND due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', ?1, '+1 hour'), 0) AS due_soon
         FROM deadlines
     )
 """
@@ -368,7 +398,15 @@ def queue_time() -> str:
 class FeedbackQuery(NamedTuple):
     where: str
     parameters: list[str]
-    overdue_only: bool
+    order_by_deadline: bool
+
+
+Disagreement = Literal["category", "priority", "missed_high"]
+DISAGREEMENTS = {
+    "category": "predicted_category <> corrected_category",
+    "priority": "predicted_priority <> corrected_priority",
+    "missed_high": "corrected_priority = 'yuksek' AND predicted_priority <> 'yuksek'",
+}
 
 
 def feedback_filter_clause(
@@ -376,7 +414,8 @@ def feedback_filter_clause(
     search: str = Query(default="", max_length=200),
     category: Category | None = None,
     priority: Priority | None = None,
-    status: Status | Literal["active", "overdue"] | None = None,
+    status: Status | Literal["active", "overdue", "due_soon"] | None = None,
+    disagreement: Disagreement | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
 ) -> FeedbackQuery:
@@ -392,16 +431,21 @@ def feedback_filter_clause(
         conditions.append("status IN ('open', 'in_progress')")
     elif status == "overdue":
         conditions.append("overdue = 1")
+    elif status == "due_soon":
+        conditions.append("due_soon = 1")
     elif status is not None:
         conditions.append("status = ?")
         parameters.append(status)
+    if disagreement:
+        conditions.extend(["model = ?", DISAGREEMENTS[disagreement]])
+        parameters.append(MODEL)
     search_term = search.strip()
     if search_term.startswith("#") and search_term[1:].isascii() and search_term[1:].isdigit():
         conditions.append("id = ?")
         parameters.append(search_term[1:])
     elif search_term:
-        conditions.append("instr(search_key(message), ?) > 0")
-        parameters.append(search_key(search_term))
+        conditions.append("(instr(search_key(message), ?) > 0 OR instr(search_key(COALESCE(topic, '')), ?) > 0)")
+        parameters.extend([search_key(search_term)] * 2)
     if category is not None:
         conditions.append("corrected_category = ?")
         parameters.append(category)
@@ -417,7 +461,7 @@ def feedback_filter_clause(
         conditions.append("created_at < ?")
         parameters.append(end.isoformat())
     where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-    return FeedbackQuery(where_clause, parameters, status == "overdue")
+    return FeedbackQuery(where_clause, parameters, status in ("overdue", "due_soon"))
 
 
 @app.get("/api/feedback")
@@ -426,7 +470,7 @@ def list_feedback(
     limit: int = Query(default=10, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ):
-    order = "due_at, id" if filters.overdue_only else "id DESC"
+    order = "due_at, id" if filters.order_by_deadline else "id DESC"
     with closing(open_feedback_db()) as connection:
         connection.execute("BEGIN")
         total = connection.execute(
@@ -435,29 +479,35 @@ def list_feedback(
         rows = connection.execute(
             FEEDBACK_QUEUE + f"""SELECT
                 id, version, status, message, model, predicted_category, corrected_category,
-                predicted_priority, corrected_priority, created_at, owner_email, due_at, overdue
+                predicted_priority, corrected_priority, created_at, owner_email, due_at, overdue,
+                due_soon, topic, summary, reply
                 FROM queue {filters.where} ORDER BY {order} LIMIT ? OFFSET ?""",
             (*filters.parameters, limit, offset),
         ).fetchall()
-    return {"total": total, "items": [{**row, "overdue": bool(row["overdue"])} for row in rows]}
+    return {"total": total, "items": [
+        {**row, "overdue": bool(row["overdue"]), "due_soon": bool(row["due_soon"])}
+        for row in rows
+    ]}
 
 
 @app.post("/api/feedback", status_code=201, responses={
     200: {"description": "Aynı istek daha önce kaydedildi."},
-    409: {"description": "İstek anahtarı farklı bir içerik için kullanıldı."},
+    409: {"description": "Aynı mesajla aktif talep var veya istek anahtarı farklı içerikle kullanıldı."},
 })
 def save_feedback(
     body: FeedbackRequest,
     response: Response,
     user: User = Depends(current_user),
     idempotency_key: uuid.UUID | None = Header(default=None),
+    check_duplicate: bool = False,
 ):
     with closing(open_feedback_db()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
         if idempotency_key is not None:
             # The review can change later. Compare against the original submission.
             key = str(idempotency_key)
-            digest = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
-            connection.execute("BEGIN IMMEDIATE")
+            # Preserve the digest of submissions made before optional analysis storage.
+            digest = hashlib.sha256(body.model_dump_json(exclude_none=True).encode()).hexdigest()
             previous = connection.execute(
                 """SELECT payload_hash, feedback_id FROM feedback_submissions
                    WHERE owner_email = ? AND request_key = ?""", (user.email, key),
@@ -467,11 +517,22 @@ def save_feedback(
                     raise HTTPException(409, "Bu analiz farklı içerikle kaydedilmiş. Kayıtları kontrol edin.")
                 response.status_code = 200
                 return {"saved": True, "id": previous["feedback_id"]}
+        if check_duplicate:
+            existing = connection.execute(
+                """SELECT id, status FROM feedback
+                   WHERE owner_email = ? AND status IN ('open', 'in_progress')
+                   AND message_key(message) = ? ORDER BY id DESC LIMIT 1""",
+                (user.email, message_key(body.message)),
+            ).fetchone()
+            if existing:
+                raise HTTPException(409, {"code": "active_duplicate", **existing})
+        analysis = body.analysis
         cursor = connection.execute(
             """INSERT INTO feedback (
                 message, model, predicted_category, corrected_category,
-                predicted_priority, corrected_priority, created_at, owner_email, status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open')""",
+                predicted_priority, corrected_priority, created_at, owner_email, status,
+                topic, summary, reply
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)""",
             (
                 body.message,
                 MODEL,
@@ -481,6 +542,9 @@ def save_feedback(
                 body.corrected_priority,
                 datetime.now(timezone.utc).isoformat(),
                 user.email,
+                analysis.topic if analysis else None,
+                analysis.summary if analysis else None,
+                analysis.reply if analysis else None,
             ),
         )
         feedback_id = cursor.lastrowid
@@ -561,6 +625,7 @@ def feedback_workload():
         row = connection.execute(FEEDBACK_QUEUE + """SELECT
             COUNT(*) FILTER (WHERE status = 'open') AS open,
             COUNT(*) FILTER (WHERE overdue = 1) AS overdue,
+            COUNT(*) FILTER (WHERE due_soon = 1) AS due_soon,
             COUNT(*) FILTER (WHERE status = 'in_progress') AS in_progress,
             COUNT(*) FILTER (WHERE status = 'resolved') AS resolved,
             COUNT(*) FILTER (WHERE status = 'untracked') AS untracked,
@@ -574,8 +639,9 @@ def feedback_workload():
 def feedback_metrics():
     with closing(open_feedback_db()) as connection:
         connection.execute("BEGIN")
-        row = connection.execute("""SELECT
+        row = connection.execute(f"""SELECT
             COUNT(*) AS total,
+            COUNT(*) FILTER (WHERE {DISAGREEMENTS["missed_high"]}) AS missed_high,
             SUM(predicted_category = corrected_category) AS category_correct,
             SUM(predicted_priority = corrected_priority) AS priority_correct,
             SUM(predicted_category = corrected_category
@@ -594,6 +660,11 @@ def feedback_metrics():
     total = row["total"]
     return {
         "evaluated_count": total,
+        "disagreements": {
+            "category": total - (row["category_correct"] or 0),
+            "priority": total - (row["priority_correct"] or 0),
+            "missed_high": row["missed_high"],
+        },
         "category_accuracy": row["category_correct"] / total if total else None,
         "priority_accuracy": row["priority_correct"] / total if total else None,
         "exact_match_accuracy": row["exact_correct"] / total if total else None,
@@ -612,17 +683,17 @@ def csv_safe(value: str) -> str:
 def export_feedback(
     filters: FeedbackQuery = Depends(feedback_filter_clause),
 ):
-    order = "due_at, id" if filters.overdue_only else "id"
+    order = "due_at, id" if filters.order_by_deadline else "id"
     with closing(open_feedback_db()) as connection:
         rows = connection.execute(FEEDBACK_QUEUE + f"""SELECT
             message, model, predicted_category, corrected_category,
-            predicted_priority, corrected_priority, created_at, status, id, due_at, overdue
+            predicted_priority, corrected_priority, created_at, status, id, due_at, overdue, due_soon
             FROM queue {filters.where} ORDER BY {order}""", filters.parameters).fetchall()
     output = io.StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow((
         "message", "model", "predicted_category", "corrected_category",
-        "predicted_priority", "corrected_priority", "created_at", "status", "id", "due_at", "overdue",
+        "predicted_priority", "corrected_priority", "created_at", "status", "id", "due_at", "overdue", "due_soon",
     ))
     for row in rows:
         writer.writerow([csv_safe(value) if isinstance(value, str) else value for value in row])

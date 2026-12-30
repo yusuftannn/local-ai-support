@@ -37,9 +37,11 @@ export class AnalyzeComponent {
   saving = signal(false);
   savedId = signal<number | null>(null);
   saveError = signal('');
+  duplicate = signal<{ id: number; status: string } | null>(null);
   private submissionKey = '';
   copyStatus = signal('');
   consent = false;
+  includeAnalysis = false;
   correctedCategory = '';
   correctedPriority = '';
 
@@ -55,9 +57,15 @@ export class AnalyzeComponent {
     this.requestId.set('');
     this.savedId.set(null);
     this.saveError.set('');
+    this.resetConsent();
     this.submissionKey = '';
     this.copyStatus.set('');
+  }
+
+  resetConsent() {
     this.consent = false;
+    this.includeAnalysis = false;
+    this.duplicate.set(null);
   }
 
   showOutput(active: boolean) {
@@ -108,13 +116,20 @@ export class AnalyzeComponent {
     this.saving.set(true);
     this.saveError.set('');
     this.api
-      .saveFeedback(this.submissionKey, {
-        message: this.message,
-        predicted_category: item.category,
-        corrected_category: this.correctedCategory,
-        predicted_priority: item.priority,
-        corrected_priority: this.correctedPriority,
-      })
+      .saveFeedback(
+        this.submissionKey,
+        {
+          message: this.message,
+          predicted_category: item.category,
+          corrected_category: this.correctedCategory,
+          predicted_priority: item.priority,
+          corrected_priority: this.correctedPriority,
+          analysis: this.includeAnalysis
+            ? { topic: item.topic, summary: item.summary, reply: item.reply }
+            : undefined,
+        },
+        !this.duplicate(),
+      )
       .pipe(
         takeUntilDestroyed(this.destroyRef),
         finalize(() => this.saving.set(false)),
@@ -124,10 +139,18 @@ export class AnalyzeComponent {
           this.savedId.set(id);
           dialog.close();
         },
-        error: (err) =>
+        error: (err) => {
+          const detail = err.error?.detail;
+          if (err.status === 409 && detail?.code === 'active_duplicate') {
+            this.duplicate.set(detail);
+            return;
+          }
           this.saveError.set(
-            err.status === 409 ? err.error.detail : 'Kayıt doğrulanamadı. Tekrar deneyin.',
-          ),
+            err.status === 409 && typeof detail === 'string'
+              ? detail
+              : 'Kayıt doğrulanamadı. Tekrar deneyin.',
+          );
+        },
       });
   }
 

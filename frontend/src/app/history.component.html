@@ -16,7 +16,7 @@
 <section class="card">
   <form (ngSubmit)="load(0)" [class.expanded]="filtersOpen">
     <label
-      >Mesaj veya talep numarası<input
+      >Mesaj, konu veya talep no.<input
         name="search"
         type="search"
         maxlength="200"
@@ -72,6 +72,15 @@
         [(ngModel)]="dateTo"
         (ngModelChange)="filterChanged()"
     /></label>
+    <label>
+      Aktif modelin tahminleri
+      <select name="disagreement" [(ngModel)]="disagreement" (ngModelChange)="workloadChanged()">
+        <option value="">Tüm modeller ve tahminler</option>
+        @for (key of disagreementKeys; track key) {
+          <option [value]="key">{{ disagreements[key] }}</option>
+        }
+      </select>
+    </label>
   </form>
   <div class="row between toolbar">
     <span role="status">{{ loading() ? 'Yükleniyor…' : total() + ' kayıt' }}</span>
@@ -101,7 +110,7 @@
       <thead>
         <tr>
           <th>Talep {{ admin ? 've kullanıcı' : '' }}</th>
-          <th>Mesaj</th>
+          <th>Konu ve mesaj</th>
           <th>Model tahmini</th>
           <th>Kaydedilen etiketler</th>
           <th>Durum</th>
@@ -118,6 +127,9 @@
               }
             </td>
             <td>
+              @if (item.topic) {
+                <strong class="topic">{{ item.topic }}</strong>
+              }
               @if (item.message.length > 160) {
                 <details>
                   <summary>{{ item.message.slice(0, 160) }}…</summary>
@@ -142,8 +154,11 @@
               <b>Durum</b>
               <span class="state" [attr.data-status]="item.status">{{ labels[item.status] }}</span>
               @if (item.due_at) {
-                <small [class.overdue]="item.overdue">
-                  {{ item.overdue ? 'Süresi geçti' : 'Çözüm hedefi' }} · {{ date(item.due_at) }}
+                <small [class.overdue]="item.overdue" [class.soon]="item.due_soon">
+                  {{
+                    item.overdue ? 'Süresi geçti' : item.due_soon ? 'Son 1 saat' : 'Çözüm hedefi'
+                  }}
+                  · {{ date(item.due_at) }}
                 </small>
               }
               <button

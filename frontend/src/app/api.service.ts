@@ -16,11 +16,20 @@ export const labels: Record<string, string> = {
   untracked: 'Durum belirtilmedi',
   active: 'Açık ve işlemde',
   overdue: 'Süresi geçenler',
+  due_soon: 'Son 1 saat',
 };
+
+export const disagreements = {
+  category: 'Kategori değişti',
+  priority: 'Öncelik değişti',
+  missed_high: 'Yüksek öncelik gözden kaçtı',
+};
+export type Disagreement = keyof typeof disagreements;
+export const disagreementKeys = Object.keys(disagreements) as Disagreement[];
 
 export const statuses = ['open', 'in_progress', 'resolved', 'untracked'] as const;
 export type Status = (typeof statuses)[number];
-export type Workload = Record<Status | 'urgent' | 'overdue', number>;
+export type Workload = Record<Status | 'urgent' | 'overdue' | 'due_soon', number>;
 
 export interface AnalysisResult {
   category: 'hata' | 'ozellik_istegi' | 'soru' | 'diger';
@@ -32,6 +41,7 @@ export interface AnalysisResult {
 
 export interface Metrics {
   evaluated_count: number;
+  disagreements: Record<Disagreement, number>;
   category_accuracy: number | null;
   priority_accuracy: number | null;
   exact_match_accuracy: number | null;
@@ -64,6 +74,10 @@ export interface FeedbackItem extends Review {
   id: number;
   due_at: string | null;
   overdue: boolean;
+  due_soon: boolean;
+  topic: string | null;
+  summary: string | null;
+  reply: string | null;
   owner_email: string | null;
   message: string;
   model: string;
@@ -77,6 +91,7 @@ export interface FeedbackFilters {
   category: string;
   priority: string;
   status: string;
+  disagreement: string;
   date_from: string;
   date_to: string;
 }
@@ -124,10 +139,13 @@ export class ApiService {
       corrected_category: string;
       predicted_priority: string;
       corrected_priority: string;
+      analysis?: Pick<AnalysisResult, 'topic' | 'summary' | 'reply'>;
     },
+    checkDuplicate: boolean,
   ) {
     return this.http.post<{ saved: boolean; id: number }>('/api/feedback', payload, {
       headers: { 'Idempotency-Key': key },
+      params: { check_duplicate: checkDuplicate },
     });
   }
 

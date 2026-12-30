@@ -2,6 +2,15 @@ form {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
+  align-items: end;
+}
+.topic {
+  display: block;
+  margin-bottom: 5px;
+}
+td .soon {
+  color: #89530c;
+  font-weight: 600;
 }
 .toggle {
   display: none;
@@ -108,7 +117,7 @@ details p {
 }
 @media (min-width: 1460px) {
   form {
-    grid-template-columns: 1.3fr 1.2fr repeat(4, minmax(145px, 1fr));
+    grid-template-columns: 1.3fr 1.2fr repeat(4, minmax(140px, 1fr)) 1.4fr;
   }
 }
 @media (max-width: 820px) {

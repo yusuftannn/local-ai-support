@@ -2,7 +2,7 @@ import { Component, inject } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { catchError, of } from 'rxjs';
-import { ApiService, labels, statuses } from './api.service';
+import { ApiService, disagreementKeys, disagreements, labels, statuses } from './api.service';
 import { IconComponent } from './icon.component';
 
 @Component({
@@ -13,6 +13,8 @@ import { IconComponent } from './icon.component';
 })
 export class DashboardComponent {
   readonly statuses = statuses;
+  readonly disagreements = disagreements;
+  readonly disagreementKeys = disagreementKeys;
   readonly workload = toSignal(
     inject(ApiService)
       .workload()

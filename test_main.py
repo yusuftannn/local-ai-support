@@ -96,6 +96,7 @@ def test_migration_preserves_existing_owner(monkeypatch, tmp_path):
     operator.post("/api/login", json=USER)
     item = operator.get("/api/feedback?status=untracked").json()["items"][0]
     assert item["id"] == 7 and item["owner_email"] == USER["email"]
+    assert item["topic"] is item["summary"] is item["reply"] is None
     assert item["corrected_category"] == "hata" and item["corrected_priority"] == "yuksek"
     assert client.get("/api/feedback/workload").json()["urgent"] == 0
     review = dict(version=item["version"], status="open", corrected_category="hata", corrected_priority="yuksek")
@@ -153,6 +154,92 @@ def test_simultaneous_submissions_create_one_record(operator_record):
     assert sorted([first.status_code, second.status_code]) == [200, 201]
     assert first.json()["id"] == second.json()["id"]
     assert client.get("/api/feedback").json()["total"] == 2  # includes fixture
+
+
+def test_optional_analysis_storage_and_retry(operator_record):
+    import hashlib
+
+    operator, _ = operator_record
+    headers = {"Idempotency-Key": "486fcbec-04ea-4584-acc7-64feb0b30490"}
+    analysis = {field: RESULT[field] for field in ("topic", "summary", "reply")}
+    payload = dict(SUBMISSION, analysis=analysis)
+    for invalid in [{}, {**analysis, "reply": "x" * 1201}]:
+        assert operator.post("/api/feedback", json=dict(payload, analysis=invalid)).status_code == 422
+    saved = operator.post("/api/feedback", json=payload, headers=headers)
+    assert saved.status_code == 201
+    assert operator.post("/api/feedback", json=payload, headers=headers).status_code == 200
+    assert operator.post("/api/feedback", json=SUBMISSION, headers=headers).status_code == 409
+    assert operator.put(f"/api/feedback/{saved.json()['id']}/review", json=REVIEW).status_code == 200
+    item = client.get("/api/feedback?search=VİDEO").json()["items"][0]
+    assert {field: item[field] for field in analysis} == analysis
+    assert operator.get("/api/feedback?search=video").json()["total"] == 1
+    exported = client.get("/api/feedback/export?search=video").text
+    assert SUBMISSION["message"] in exported and all(value not in exported for value in analysis.values())
+    assert client.post("/api/feedback", json=dict(payload, analysis={**analysis, "topic": "Gizli"})).status_code == 201
+    assert operator.get("/api/feedback?search=gizli").json()["total"] == 0
+
+    # The original JSON bytes (before analysis was supported) must still match.
+    original = json.dumps(SUBMISSION, ensure_ascii=False, separators=(",", ":"))
+    digest = hashlib.sha256(original.encode()).hexdigest()
+    with closing(main.open_feedback_db()) as db, db:
+        db.execute("UPDATE feedback_submissions SET payload_hash = ?", (digest,))
+    assert operator.post("/api/feedback", json=SUBMISSION, headers=headers).status_code == 200
+
+
+def test_duplicate_warning_scope_override_and_retry(operator_record):
+    operator, url = operator_record
+    endpoint = "/api/feedback?check_duplicate=true"
+    payload = dict(SUBMISSION, message="  RAPOR  \n acilmiyor  ")
+    headers = {"Idempotency-Key": "a360ef1a-c345-48fc-923b-92249cfaf789"}
+    assert client.post(endpoint, json=payload).status_code == 201
+    assert operator.put(url + "/review", json=REVIEW).status_code == 200
+    warning = operator.post(endpoint, json=payload, headers=headers)
+    assert warning.status_code == 409
+    assert warning.json()["detail"] == {"code": "active_duplicate", "id": 1, "status": "in_progress"}
+    assert operator.get("/api/feedback").json()["total"] == 1
+    assert operator.put(url + "/review", json=dict(REVIEW, status="resolved", version=2)).status_code == 200
+    created = operator.post(endpoint, json=payload, headers=headers)
+    assert created.status_code == 201
+    retry = operator.post(endpoint, json=payload, headers=headers)
+    assert retry.status_code == 200 and retry.json() == created.json()
+    assert operator.post(endpoint, json=payload).status_code == 409
+    assert operator.post("/api/feedback?check_duplicate=false", json=payload).status_code == 201
+
+
+def test_simultaneous_duplicate_checks(operator_record):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        calls = [pool.submit(client.post, "/api/feedback?check_duplicate=true", json=SUBMISSION)
+                 for _ in range(2)]
+    assert sorted(call.result().status_code for call in calls) == [201, 409]
+
+
+def test_model_disagreements_match_filtered_records(operator_record, monkeypatch):
+    import csv
+    import io
+
+    operator, url = operator_record
+    with monkeypatch.context() as other:
+        other.setattr(main, "MODEL", "older")
+        client.post("/api/feedback", json=dict(SUBMISSION, corrected_priority="yuksek"))
+    assert operator.put(url + "/review", json=REVIEW).status_code == 200
+    client.post("/api/feedback", json=dict(SUBMISSION, corrected_priority="dusuk"))
+    client.post("/api/feedback", json=dict(SUBMISSION, corrected_category="diger"))
+    counts = client.get("/api/feedback/metrics").json()["disagreements"]
+    assert counts == {"category": 2, "priority": 2, "missed_high": 1}
+    for field, expected in [("category", {1, 4}), ("priority", {1, 3}), ("missed_high", {1})]:
+        params = {"disagreement": field}
+        listed = client.get("/api/feedback", params=params).json()
+        assert listed["total"] == counts[field]
+        assert {item["id"] for item in listed["items"]} == expected
+        assert operator.get("/api/feedback", params=params).json()["total"] == 1
+        exported = client.get("/api/feedback/export", params=params).text
+        assert {int(row["id"]) for row in csv.DictReader(io.StringIO(exported.lstrip("\ufeff")))} == expected
+    assert client.get("/api/feedback?disagreement=priority&priority=dusuk").json()["total"] == 1
+    assert client.get("/api/feedback?disagreement=unknown").status_code == 422
+    assert operator.put(url + "/review", json=dict(REVIEW, version=2, corrected_priority="normal")).status_code == 200
+    assert client.get("/api/feedback/metrics").json()["disagreements"]["missed_high"] == 0
 
 
 def test_turkish_and_ticket_search(operator_record):
@@ -258,6 +345,34 @@ def test_overdue_order_and_pagination(operator_record, monkeypatch):
     assert [row["id"] for row in rows] == ["2", "1", "3"]
 
 
+def test_last_hour_boundaries_order_and_access(operator_record, monkeypatch):
+    import csv
+    import io
+    from datetime import datetime, timedelta, timezone
+
+    operator, url = operator_record
+    now = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    monkeypatch.setattr(main, "queue_time", lambda: now.isoformat())
+    for _ in range(3):
+        client.post("/api/feedback", json=SUBMISSION)
+    with closing(main.open_feedback_db()) as db, db:
+        for ticket, seconds in enumerate([3600, 3601, 0, 1], start=1):
+            created = now - timedelta(hours=main.SLA_NORMAL_HOURS) + timedelta(seconds=seconds)
+            db.execute("UPDATE feedback SET created_at = ? WHERE id = ?", (created.isoformat(), ticket))
+    counts = client.get("/api/feedback/workload").json()
+    assert counts["due_soon"] == 2 and counts["overdue"] == 1
+    params = {"status": "due_soon"}
+    listed = client.get("/api/feedback", params=params).json()
+    assert [item["id"] for item in listed["items"]] == [4, 1]
+    assert all(item["due_soon"] is True and item["overdue"] is False for item in listed["items"])
+    assert operator.get("/api/feedback", params=params).json()["total"] == 1
+    exported = client.get("/api/feedback/export", params=params).text
+    rows = csv.DictReader(io.StringIO(exported.lstrip("\ufeff")))
+    assert [(row["id"], row["due_soon"]) for row in rows] == [("4", "1"), ("1", "1")]
+    assert operator.put(url + "/review", json=dict(REVIEW, status="resolved")).status_code == 200
+    assert operator.get("/api/feedback", params=params).json()["total"] == 0
+
+
 def test_review_history_and_conflicts(operator_record):
     operator, url = operator_record
     assert operator.get(url + "/changes").json() == []
@@ -313,7 +428,7 @@ def test_workload_filters_and_export(operator_record, monkeypatch):
             predicted_category="diger", corrected_category="hata",
         )).status_code == 201
     counts = client.get("/api/feedback/workload").json()
-    assert counts == dict(open=2, in_progress=1, resolved=0, urgent=2, untracked=0, overdue=0)
+    assert counts == dict(open=2, in_progress=1, resolved=0, urgent=2, untracked=0, overdue=0, due_soon=0)
     assert client.get("/api/feedback/metrics").json()["evaluated_count"] == 2
     query = "?status=active&priority=yuksek&category=hata"
     assert client.get("/api/feedback" + query).json()["total"] == counts["urgent"]
@@ -472,6 +587,7 @@ def test_feedback_metrics_and_export(monkeypatch, tmp_path):
     metrics = client.get("/api/feedback/metrics").json()
     assert metrics == {
         "evaluated_count": 1,
+        "disagreements": {"category": 1, "priority": 1, "missed_high": 1},
         "category_accuracy": 0,
         "priority_accuracy": 0,
         "exact_match_accuracy": 0,
@@ -574,6 +690,25 @@ def test_feedback_database_uses_concurrent_access_settings(monkeypatch, tmp_path
     with main.open_feedback_db() as connection:
         assert connection.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
         assert connection.execute("PRAGMA synchronous").fetchone()[0] == 1
+
+
+def test_concurrent_first_dashboard_load(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    monkeypatch.setattr(main, "FEEDBACK_DB", tmp_path / "new.sqlite3")
+    start = Barrier(2, timeout=5)
+
+    def load(endpoint):
+        start.wait()
+        response = client.get(f"/api/feedback/{endpoint}")
+        assert response.status_code == 200
+        return response.json()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        metrics, workload = pool.map(load, ["metrics", "workload"])
+    assert metrics["disagreements"] == {"category": 0, "priority": 0, "missed_high": 0}
+    assert not any(workload.values())
 
 
 def test_analyze_rate_limit(monkeypatch):
