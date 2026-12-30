@@ -119,6 +119,143 @@ def operator_record(monkeypatch, tmp_path):
 
 
 REVIEW = dict(version=1, status="in_progress", corrected_category="hata", corrected_priority="yuksek")
+SUBMISSION = dict(message="İŞLEM sırasında bağlantı çöktü %50_1", predicted_category="hata",
+                  corrected_category="hata", predicted_priority="normal", corrected_priority="normal")
+
+
+def test_retry_is_per_user_and_survives_review(operator_record):
+    operator, _ = operator_record
+    headers = {"Idempotency-Key": "f0d3ac1e5b674cf3b48b0d0ad5b8c0af"}
+    first = operator.post("/api/feedback", json=SUBMISSION, headers=headers)
+    assert first.status_code == 201
+    url = f"/api/feedback/{first.json()['id']}/review"
+    assert client.put(url, json=REVIEW).status_code == 200
+    replay = operator.post("/api/feedback", json=SUBMISSION, headers=headers)
+    assert replay.status_code == 200 and replay.json() == first.json()
+    assert operator.get("/api/feedback").json()["items"][0]["version"] == 2
+    changed = dict(SUBMISSION, corrected_priority="dusuk")
+    assert operator.post("/api/feedback", json=changed, headers=headers).status_code == 409
+    other = client.post("/api/feedback", json=SUBMISSION, headers=headers)
+    assert other.status_code == 201 and other.json()["id"] != first.json()["id"]
+    invalid = {"Idempotency-Key": "invalid"}
+    assert operator.post("/api/feedback", json=SUBMISSION, headers=invalid).status_code == 422
+    assert client.get("/api/feedback/metrics").json()["evaluated_count"] == 3
+
+
+def test_simultaneous_submissions_create_one_record(operator_record):
+    from concurrent.futures import ThreadPoolExecutor
+
+    headers = {"Idempotency-Key": "dfe9e58c-a83a-47f5-a2bf-86081428cbc0"}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests = [pool.submit(client.post, "/api/feedback", json=SUBMISSION, headers=headers)
+                    for _ in range(2)]
+    first, second = [request.result() for request in requests]
+    assert sorted([first.status_code, second.status_code]) == [200, 201]
+    assert first.json()["id"] == second.json()["id"]
+    assert client.get("/api/feedback").json()["total"] == 2  # includes fixture
+
+
+def test_turkish_and_ticket_search(operator_record):
+    operator, _ = operator_record
+    ticket = client.post("/api/feedback", json=SUBMISSION).json()["id"]
+    for term in ["islem", "İşlem", "sırasında", "BAGLANTI COKTU", "c\u0327o\u0308ktu\u0308", "%50_1", f"#{ticket}"]:
+        params = {"search": term}
+        data = client.get("/api/feedback", params=params).json()
+        assert data["total"] == 1 and data["items"][0]["id"] == ticket
+        assert operator.get("/api/feedback", params=params).json()["total"] == 0
+        assert SUBMISSION["message"] in client.get("/api/feedback/export", params=params).text
+    for term in ["%_1", "50_2", "#" + "9" * 199]:
+        assert client.get("/api/feedback", params={"search": term}).json()["total"] == 0
+
+
+def test_review_notes_are_versioned_and_private(operator_record):
+    operator, url = operator_record
+    original = dict(version=1, status="open", corrected_category="soru", corrected_priority="normal")
+    assert operator.put(url + "/review", json=dict(original, note=" \n")).json() == {"version": 1}
+    assert operator.put(url + "/review", json=dict(original, note="x" * 1001)).status_code == 422
+    note = "Tanılama başlatıldı.\nGeri dönüş bekleniyor."
+    assert operator.put(url + "/review", json=dict(original, note=f" {note} ")).json() == {"version": 2}
+    assert client.put(url + "/review", json=dict(REVIEW, note="Eski sürüm")).status_code == 409
+    updated = dict(REVIEW, version=2, note="Sorun tekrarlandı.")
+    assert client.put(url + "/review", json=updated).json() == {"version": 3}
+    latest, first = operator.get(url + "/changes").json()
+    assert latest["changes"]["status"]["after"] == "in_progress"
+    assert latest["note"] == updated["note"] and latest["actor_email"] == ADMIN["email"]
+    assert first["note"] == note and first["changes"] == {} and first["actor_email"] == USER["email"]
+    assert "Tanılama" not in client.get("/api/feedback/export").text
+    assert "Tanılama" not in client.get("/api/feedback").text
+    admin_id = client.post("/api/feedback", json=SUBMISSION).json()["id"]
+    admin_url = f"/api/feedback/{admin_id}"
+    assert client.put(admin_url + "/review", json=dict(REVIEW, note="Yönetici notu")).status_code == 200
+    assert operator.get(admin_url + "/changes").status_code == 404
+    assert operator.put(admin_url + "/review", json=updated).status_code == 404
+
+
+def test_existing_history_migrates_without_losing_entries(operator_record):
+    _, url = operator_record
+    with closing(main.open_feedback_db()) as db, db:
+        db.execute("ALTER TABLE feedback_changes DROP COLUMN note")
+        db.execute("""INSERT INTO feedback_changes VALUES
+                      (1, 2, 'admin@demo.com', '2025-06-01', '{"status":{"before":"open","after":"resolved"}}')""")
+        db.execute("UPDATE feedback SET version = 2, status = 'resolved'")
+    assert client.put(url + "/review", json=dict(REVIEW, version=2, note="Tekrar açıldı")).status_code == 200
+    current, previous = client.get(url + "/changes").json()
+    assert current["note"] == "Tekrar açıldı"
+    assert previous["note"] is None and previous["changes"]["status"]["after"] == "resolved"
+
+
+def test_deadlines_at_boundary_and_after_review(operator_record, monkeypatch):
+    import csv
+    import io
+    from datetime import datetime, timedelta, timezone
+
+    operator, url = operator_record
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    now = start + timedelta(hours=main.SLA_NORMAL_HOURS)
+    monkeypatch.setattr(main, "queue_time", lambda: now.isoformat())
+    client.post("/api/feedback", json=SUBMISSION)
+    with closing(main.open_feedback_db()) as db, db:
+        db.execute("UPDATE feedback SET created_at = ?", (start.isoformat(),))
+    params = {"status": "overdue"}
+    assert client.get("/api/feedback/workload").json()["overdue"] == 2
+    data = operator.get("/api/feedback", params=params).json()
+    assert data["total"] == 1 and data["items"][0]["overdue"] is True
+    assert datetime.fromisoformat(data["items"][0]["due_at"].replace("Z", "+00:00")) == now
+    now -= timedelta(milliseconds=1)
+    assert client.get("/api/feedback", params=params).json()["total"] == 0
+    assert operator.put(url + "/review", json=REVIEW).status_code == 200
+    now = start + timedelta(hours=main.SLA_HIGH_HOURS)
+    exported = client.get("/api/feedback/export", params={**params, "priority": "yuksek"})
+    rows = list(csv.DictReader(io.StringIO(exported.text.lstrip("\ufeff"))))
+    assert len(rows) == 1 and rows[0]["overdue"] == "1" and rows[0]["status"] == "in_progress"
+    assert datetime.fromisoformat(rows[0]["due_at"].replace("Z", "+00:00")) == now
+    assert client.put(url + "/review", json=dict(REVIEW, status="resolved", version=2)).status_code == 200
+    resolved = operator.get("/api/feedback").json()["items"][0]
+    assert resolved["due_at"] is None and resolved["overdue"] is False
+    assert operator.get("/api/feedback", params=params).json()["total"] == 0
+    reopened = dict(REVIEW, version=3, corrected_priority="dusuk")
+    assert operator.put(url + "/review", json=reopened).status_code == 200
+    now = start + timedelta(hours=main.SLA_LOW_HOURS)
+    assert operator.get("/api/feedback", params=params).json()["total"] == 1
+
+
+def test_overdue_order_and_pagination(operator_record, monkeypatch):
+    import csv
+    import io
+
+    monkeypatch.setattr(main, "queue_time", lambda: "2026-02-01T00:00:00+00:00")
+    for _ in range(2):
+        client.post("/api/feedback", json=SUBMISSION)
+    with closing(main.open_feedback_db()) as db, db:
+        db.execute("""UPDATE feedback SET created_at = CASE id
+            WHEN 1 THEN '2026-01-02' WHEN 2 THEN '2026-01-01' ELSE '2026-01-03' END""")
+    for offset, expected in enumerate([2, 1, 3]):
+        params = {"status": "overdue", "limit": 1, "offset": offset}
+        page = client.get("/api/feedback", params=params).json()
+        assert page["total"] == 3 and page["items"][0]["id"] == expected
+    response = client.get("/api/feedback/export?status=overdue")
+    rows = csv.DictReader(io.StringIO(response.text.lstrip("\ufeff")))
+    assert [row["id"] for row in rows] == ["2", "1", "3"]
 
 
 def test_review_history_and_conflicts(operator_record):
@@ -176,7 +313,7 @@ def test_workload_filters_and_export(operator_record, monkeypatch):
             predicted_category="diger", corrected_category="hata",
         )).status_code == 201
     counts = client.get("/api/feedback/workload").json()
-    assert counts == dict(open=2, in_progress=1, resolved=0, urgent=2, untracked=0)
+    assert counts == dict(open=2, in_progress=1, resolved=0, urgent=2, untracked=0, overdue=0)
     assert client.get("/api/feedback/metrics").json()["evaluated_count"] == 2
     query = "?status=active&priority=yuksek&category=hata"
     assert client.get("/api/feedback" + query).json()["total"] == counts["urgent"]
@@ -326,7 +463,7 @@ def test_feedback_metrics_and_export(monkeypatch, tmp_path):
     assert client.post("/api/feedback", json={**feedback, "message": "    "}).status_code == 422
     saved = client.post("/api/feedback", json=feedback)
     assert saved.status_code == 201
-    assert saved.json() == {"saved": True}
+    assert saved.json() == {"saved": True, "id": 1}
 
     listed = client.get("/api/feedback").json()
     assert len(listed["items"]) == 1

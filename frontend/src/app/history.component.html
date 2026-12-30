@@ -16,13 +16,13 @@
 <section class="card">
   <form (ngSubmit)="load(0)" [class.expanded]="filtersOpen">
     <label
-      >Mesajlarda ara<input
+      >Mesaj veya talep numarası<input
         name="search"
         type="search"
         maxlength="200"
         [(ngModel)]="search"
         (ngModelChange)="filterChanged()"
-        placeholder="Anahtar kelime"
+        placeholder="Anahtar kelime veya #123"
     /></label>
     <button
       type="button"
@@ -100,7 +100,7 @@
     <table>
       <thead>
         <tr>
-          <th>Tarih {{ admin ? 've kullanıcı' : '' }}</th>
+          <th>Talep {{ admin ? 've kullanıcı' : '' }}</th>
           <th>Mesaj</th>
           <th>Model tahmini</th>
           <th>Kaydedilen etiketler</th>
@@ -111,7 +111,8 @@
         @for (item of items(); track item.id) {
           <tr>
             <td>
-              {{ date(item.created_at) }}
+              <strong>#{{ item.id }}</strong>
+              <small>{{ date(item.created_at) }}</small>
               @if (admin) {
                 <small>{{ item.owner_email || 'Eski kayıt' }}</small>
               }
@@ -140,6 +141,11 @@
             <td>
               <b>Durum</b>
               <span class="state" [attr.data-status]="item.status">{{ labels[item.status] }}</span>
+              @if (item.due_at) {
+                <small [class.overdue]="item.overdue">
+                  {{ item.overdue ? 'Süresi geçti' : 'Çözüm hedefi' }} · {{ date(item.due_at) }}
+                </small>
+              }
               <button
                 class="edit"
                 (click)="selected.set(item)"

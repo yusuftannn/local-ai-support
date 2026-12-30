@@ -106,9 +106,12 @@
           <p>{{ item.reply }}</p>
         </div>
       </div>
-      @if (saved()) {
-        <div class="pill success" role="status">
-          <app-icon name="check" />Talep kaydedildi. Durumu açık.
+      @if (savedId(); as id) {
+        <div class="row between" role="status">
+          <span class="pill success"><app-icon name="check" />Talep #{{ id }} kaydedildi.</span>
+          <a class="text-btn row" routerLink="/history" [queryParams]="{ ticket: id }">
+            Kaydı gör <app-icon name="arrow" />
+          </a>
         </div>
       } @else {
         <button class="secondary" (click)="feedback.showModal()">
@@ -209,7 +212,7 @@
       onaylıyorum.</label
     >
     @if (saveError()) {
-      <div class="error" role="alert">Kaydedilemedi. Tekrar deneyin.</div>
+      <div class="error" role="alert">{{ saveError() }}</div>
     }
     <button class="primary" [disabled]="!consent || saving()">
       {{ saving() ? 'Kaydediliyor…' : 'Değerlendirmeyi kaydet' }}

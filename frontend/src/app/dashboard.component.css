@@ -21,6 +21,9 @@
 .urgent {
   color: var(--primary);
 }
+.urgent.late {
+  color: #ad2a45;
+}
 .urgent:hover {
   text-decoration: underline;
 }

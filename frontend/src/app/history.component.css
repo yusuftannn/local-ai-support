@@ -89,6 +89,10 @@ td b {
 td b {
   display: none;
 }
+td .overdue {
+  color: #ad2a45;
+  font-weight: 600;
+}
 summary {
   cursor: pointer;
 }

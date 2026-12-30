@@ -1,20 +1,22 @@
-import json
-import os
 import csv
+import hashlib
 import io
+import json
 import logging
+import os
 import sqlite3
 import threading
 import time
+import unicodedata
 import uuid
 from contextlib import asynccontextmanager
 from contextlib import closing
 from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Path as PathParam, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Path as PathParam, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
@@ -47,6 +49,9 @@ def positive_env_int(name: str, default: str) -> int:
 OLLAMA_TIMEOUT_SECONDS = positive_env_float("OLLAMA_TIMEOUT_SECONDS", "180")
 RATE_LIMIT_WINDOW_SECONDS = positive_env_int("ANALYZE_RATE_LIMIT_WINDOW", "60")
 RATE_LIMIT_MAX_REQUESTS = positive_env_int("ANALYZE_RATE_LIMIT_MAX", "30")
+SLA_HIGH_HOURS = positive_env_int("SLA_HIGH_HOURS", "4")
+SLA_NORMAL_HOURS = positive_env_int("SLA_NORMAL_HOURS", "24")
+SLA_LOW_HOURS = positive_env_int("SLA_LOW_HOURS", "72")
 logger = logging.getLogger("ai_talep_paneli")
 rate_limit_lock = threading.Lock()
 rate_limit_buckets: dict[str, list[float]] = {}
@@ -153,6 +158,7 @@ class ReviewUpdate(BaseModel, extra="forbid"):
     status: Status
     corrected_category: Category
     corrected_priority: Priority
+    note: str = Field(default="", max_length=1000)
 
 
 SYSTEM_PROMPT = """Müşteri destek taleplerini analiz et. Türkçe yaz.
@@ -259,10 +265,20 @@ async def analyze(body: AnalysisRequest, request: Request):
             await ollama_client.aclose()
 
 
+TURKISH_LETTERS = str.maketrans("çğıöşü", "cgiosu")
+
+
+def search_key(value: str) -> str:
+    # SQLite NOCASE only folds ASCII. Match both Turkish and plain keyboard input.
+    text = unicodedata.normalize("NFC", value).casefold()
+    return text.replace("i\u0307", "i").translate(TURKISH_LETTERS)
+
+
 def open_feedback_db():
     FEEDBACK_DB.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(FEEDBACK_DB, timeout=10)
     connection.row_factory = sqlite3.Row
+    connection.create_function("search_key", 1, search_key, deterministic=True)
     connection.execute("PRAGMA journal_mode=WAL")
     connection.execute("PRAGMA synchronous=NORMAL")
     connection.execute("PRAGMA busy_timeout=10000")
@@ -279,28 +295,42 @@ def open_feedback_db():
         status TEXT NOT NULL DEFAULT 'untracked',
         version INTEGER NOT NULL DEFAULT 1
     )""")
-    # Older records have no verified status or, in the first schema, owner.
-    additions = {
-        "owner_email": "TEXT",
-        "status": "TEXT NOT NULL DEFAULT 'untracked'",
-        "version": "INTEGER NOT NULL DEFAULT 1",
-    }
-
-    def missing_columns():
-        return additions.keys() - {row["name"] for row in connection.execute("PRAGMA table_info(feedback)")}
-
-    if missing_columns():
-        with connection:
-            connection.execute("BEGIN IMMEDIATE")
-            for column in missing_columns():
-                connection.execute(f"ALTER TABLE feedback ADD COLUMN {column} {additions[column]}")
     connection.execute("""CREATE TABLE IF NOT EXISTS feedback_changes (
         feedback_id INTEGER NOT NULL REFERENCES feedback(id),
         version INTEGER NOT NULL,
         actor_email TEXT NOT NULL,
         changed_at TEXT NOT NULL,
         changes TEXT NOT NULL,
+        note TEXT,
         PRIMARY KEY (feedback_id, version)
+    )""")
+    # Names and types here are fixed by the application, never by request data.
+    additions = {
+        "feedback": {
+            "owner_email": "TEXT",
+            "status": "TEXT NOT NULL DEFAULT 'untracked'",
+            "version": "INTEGER NOT NULL DEFAULT 1",
+        },
+        "feedback_changes": {"note": "TEXT"},
+    }
+
+    def missing_columns():
+        for table, columns in additions.items():
+            existing = {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
+            for column in columns.keys() - existing:
+                yield table, column, columns[column]
+
+    if any(missing_columns()):
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            for table, column, definition in missing_columns():
+                connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    connection.execute("""CREATE TABLE IF NOT EXISTS feedback_submissions (
+        owner_email TEXT NOT NULL,
+        request_key TEXT NOT NULL,
+        payload_hash TEXT NOT NULL,
+        feedback_id INTEGER NOT NULL REFERENCES feedback(id),
+        PRIMARY KEY (owner_email, request_key)
     )""")
     connection.execute("CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback (status, corrected_priority)")
     connection.execute("CREATE INDEX IF NOT EXISTS idx_feedback_owner ON feedback (owner_email, id DESC)")
@@ -314,37 +344,64 @@ def open_feedback_db():
     return connection
 
 
+# Use the same UTC instant for the count and the page, even at a deadline.
+FEEDBACK_QUEUE = f"""
+    WITH deadlines AS (
+        SELECT *, CASE WHEN status IN ('open', 'in_progress') THEN
+            strftime('%Y-%m-%dT%H:%M:%fZ', created_at, CASE corrected_priority
+                WHEN 'yuksek' THEN '+{SLA_HIGH_HOURS} hours'
+                WHEN 'normal' THEN '+{SLA_NORMAL_HOURS} hours'
+                WHEN 'dusuk' THEN '+{SLA_LOW_HOURS} hours'
+            END)
+        END AS due_at FROM feedback
+    ), queue AS (
+        SELECT *, COALESCE(due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', ?), 0) AS overdue
+        FROM deadlines
+    )
+"""
+
+
+def queue_time() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class FeedbackQuery(NamedTuple):
+    where: str
+    parameters: list[str]
+    overdue_only: bool
+
+
 def feedback_filter_clause(
     user: User = Depends(current_user),
     search: str = Query(default="", max_length=200),
     category: Category | None = None,
     priority: Priority | None = None,
-    status: Status | Literal["active"] | None = None,
+    status: Status | Literal["active", "overdue"] | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
-) -> tuple[str, list[str]]:
+) -> FeedbackQuery:
     if date_from is not None and date_to is not None and date_from > date_to:
         raise HTTPException(422, "Başlangıç tarihi bitiş tarihinden sonra olamaz.")
 
     conditions = []
-    parameters = []
+    parameters = [queue_time()]
     if user.role != "admin":
         conditions.append("owner_email = ?")
         parameters.append(user.email)
     if status == "active":
         conditions.append("status IN ('open', 'in_progress')")
+    elif status == "overdue":
+        conditions.append("overdue = 1")
     elif status is not None:
         conditions.append("status = ?")
         parameters.append(status)
     search_term = search.strip()
-    if search_term:
-        escaped_search = (
-            search_term.replace("\\", "\\\\")
-            .replace("%", "\\%")
-            .replace("_", "\\_")
-        )
-        conditions.append("message LIKE ? COLLATE NOCASE ESCAPE '\\'")
-        parameters.append(f"%{escaped_search}%")
+    if search_term.startswith("#") and search_term[1:].isascii() and search_term[1:].isdigit():
+        conditions.append("id = ?")
+        parameters.append(search_term[1:])
+    elif search_term:
+        conditions.append("instr(search_key(message), ?) > 0")
+        parameters.append(search_key(search_term))
     if category is not None:
         conditions.append("corrected_category = ?")
         parameters.append(category)
@@ -360,35 +417,57 @@ def feedback_filter_clause(
         conditions.append("created_at < ?")
         parameters.append(end.isoformat())
     where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-    return where_clause, parameters
+    return FeedbackQuery(where_clause, parameters, status == "overdue")
 
 
 @app.get("/api/feedback")
 def list_feedback(
-    filters: tuple[str, list[str]] = Depends(feedback_filter_clause),
+    filters: FeedbackQuery = Depends(feedback_filter_clause),
     limit: int = Query(default=10, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ):
-    where_clause, parameters = filters
+    order = "due_at, id" if filters.overdue_only else "id DESC"
     with closing(open_feedback_db()) as connection:
         connection.execute("BEGIN")
         total = connection.execute(
-            f"SELECT COUNT(*) FROM feedback {where_clause}", parameters
+            FEEDBACK_QUEUE + f"SELECT COUNT(*) FROM queue {filters.where}", filters.parameters
         ).fetchone()[0]
         rows = connection.execute(
-            f"""SELECT
+            FEEDBACK_QUEUE + f"""SELECT
                 id, version, status, message, model, predicted_category, corrected_category,
-                predicted_priority, corrected_priority, created_at, owner_email
-                FROM feedback {where_clause} ORDER BY id DESC LIMIT ? OFFSET ?""",
-            (*parameters, limit, offset),
+                predicted_priority, corrected_priority, created_at, owner_email, due_at, overdue
+                FROM queue {filters.where} ORDER BY {order} LIMIT ? OFFSET ?""",
+            (*filters.parameters, limit, offset),
         ).fetchall()
-    return {"total": total, "items": [dict(row) for row in rows]}
+    return {"total": total, "items": [{**row, "overdue": bool(row["overdue"])} for row in rows]}
 
 
-@app.post("/api/feedback", status_code=201)
-def save_feedback(body: FeedbackRequest, user: User = Depends(current_user)):
-    with closing(open_feedback_db()) as connection:
-        connection.execute(
+@app.post("/api/feedback", status_code=201, responses={
+    200: {"description": "Aynı istek daha önce kaydedildi."},
+    409: {"description": "İstek anahtarı farklı bir içerik için kullanıldı."},
+})
+def save_feedback(
+    body: FeedbackRequest,
+    response: Response,
+    user: User = Depends(current_user),
+    idempotency_key: uuid.UUID | None = Header(default=None),
+):
+    with closing(open_feedback_db()) as connection, connection:
+        if idempotency_key is not None:
+            # The review can change later. Compare against the original submission.
+            key = str(idempotency_key)
+            digest = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
+            connection.execute("BEGIN IMMEDIATE")
+            previous = connection.execute(
+                """SELECT payload_hash, feedback_id FROM feedback_submissions
+                   WHERE owner_email = ? AND request_key = ?""", (user.email, key),
+            ).fetchone()
+            if previous:
+                if previous["payload_hash"] != digest:
+                    raise HTTPException(409, "Bu analiz farklı içerikle kaydedilmiş. Kayıtları kontrol edin.")
+                response.status_code = 200
+                return {"saved": True, "id": previous["feedback_id"]}
+        cursor = connection.execute(
             """INSERT INTO feedback (
                 message, model, predicted_category, corrected_category,
                 predicted_priority, corrected_priority, created_at, owner_email, status
@@ -404,8 +483,14 @@ def save_feedback(body: FeedbackRequest, user: User = Depends(current_user)):
                 user.email,
             ),
         )
-        connection.commit()
-    return {"saved": True}
+        feedback_id = cursor.lastrowid
+        if idempotency_key is not None:
+            connection.execute(
+                """INSERT INTO feedback_submissions
+                   (owner_email, request_key, payload_hash, feedback_id) VALUES (?, ?, ?, ?)""",
+                (user.email, key, digest, feedback_id),
+            )
+    return {"saved": True, "id": feedback_id}
 
 
 def accessible_feedback(connection: sqlite3.Connection, feedback_id: int, user: User) -> sqlite3.Row:
@@ -435,10 +520,11 @@ def update_review(
             raise HTTPException(422, "Takibe alınan bir talebin durumu boş bırakılamaz.")
         changes = {
             field: {"before": row[field], "after": value}
-            for field, value in body.model_dump(exclude={"version"}).items()
+            for field, value in body.model_dump(exclude={"version", "note"}).items()
             if row[field] != value
         }
-        if not changes:
+        note = body.note.strip()
+        if not changes and not note:
             return {"version": body.version}
         connection.execute(
             """UPDATE feedback SET corrected_category = ?, corrected_priority = ?,
@@ -446,10 +532,10 @@ def update_review(
             (body.corrected_category, body.corrected_priority, body.status, feedback_id),
         )
         connection.execute(
-            """INSERT INTO feedback_changes (feedback_id, version, actor_email, changed_at, changes)
-               VALUES (?, ?, ?, ?, ?)""",
+            """INSERT INTO feedback_changes (feedback_id, version, actor_email, changed_at, changes, note)
+               VALUES (?, ?, ?, ?, ?, ?)""",
             (feedback_id, body.version + 1, user.email, datetime.now(timezone.utc).isoformat(),
-             json.dumps(changes)),
+             json.dumps(changes), note or None),
         )
     return {"version": body.version + 1}
 
@@ -462,7 +548,7 @@ def feedback_changes(
     with closing(open_feedback_db()) as connection:
         accessible_feedback(connection, feedback_id, user)
         rows = connection.execute(
-            """SELECT version, actor_email, changed_at, changes FROM feedback_changes
+            """SELECT version, actor_email, changed_at, changes, note FROM feedback_changes
                WHERE feedback_id = ? ORDER BY version DESC""", (feedback_id,),
         ).fetchall()
     return [{**row, "changes": json.loads(row["changes"])} for row in rows]
@@ -472,14 +558,15 @@ def feedback_changes(
 def feedback_workload():
     # Operational counts span models, even if the configured model changes.
     with closing(open_feedback_db()) as connection:
-        row = connection.execute("""SELECT
+        row = connection.execute(FEEDBACK_QUEUE + """SELECT
             COUNT(*) FILTER (WHERE status = 'open') AS open,
+            COUNT(*) FILTER (WHERE overdue = 1) AS overdue,
             COUNT(*) FILTER (WHERE status = 'in_progress') AS in_progress,
             COUNT(*) FILTER (WHERE status = 'resolved') AS resolved,
             COUNT(*) FILTER (WHERE status = 'untracked') AS untracked,
             COUNT(*) FILTER (WHERE status IN ('open', 'in_progress')
                               AND corrected_priority = 'yuksek') AS urgent
-            FROM feedback""").fetchone()
+            FROM queue""", (queue_time(),)).fetchone()
     return dict(row)
 
 
@@ -523,22 +610,22 @@ def csv_safe(value: str) -> str:
 
 @app.get("/api/feedback/export", dependencies=[Depends(require_admin)])
 def export_feedback(
-    filters: tuple[str, list[str]] = Depends(feedback_filter_clause),
+    filters: FeedbackQuery = Depends(feedback_filter_clause),
 ):
-    where_clause, parameters = filters
+    order = "due_at, id" if filters.overdue_only else "id"
     with closing(open_feedback_db()) as connection:
-        rows = connection.execute("""SELECT
+        rows = connection.execute(FEEDBACK_QUEUE + f"""SELECT
             message, model, predicted_category, corrected_category,
-            predicted_priority, corrected_priority, created_at, status
-            FROM feedback """ + where_clause + " ORDER BY id", parameters).fetchall()
+            predicted_priority, corrected_priority, created_at, status, id, due_at, overdue
+            FROM queue {filters.where} ORDER BY {order}""", filters.parameters).fetchall()
     output = io.StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow((
         "message", "model", "predicted_category", "corrected_category",
-        "predicted_priority", "corrected_priority", "created_at", "status",
+        "predicted_priority", "corrected_priority", "created_at", "status", "id", "due_at", "overdue",
     ))
     for row in rows:
-        writer.writerow([csv_safe(value) for value in row])
+        writer.writerow([csv_safe(value) if isinstance(value, str) else value for value in row])
     return Response(
         content="\ufeff" + output.getvalue(),
         media_type="text/csv; charset=utf-8",

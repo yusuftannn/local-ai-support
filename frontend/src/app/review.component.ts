@@ -38,6 +38,7 @@ export class ReviewComponent {
   readonly saving = signal(false);
   readonly error = signal('');
   refresh = false;
+  note = '';
   draft!: Review;
 
   ngOnInit() {
@@ -62,7 +63,9 @@ export class ReviewComponent {
   }
 
   changed() {
-    return this.fields.some(({ key }) => this.draft[key] !== this.item()[key]);
+    return (
+      !!this.note.trim() || this.fields.some(({ key }) => this.draft[key] !== this.item()[key])
+    );
   }
 
   save() {
@@ -70,7 +73,7 @@ export class ReviewComponent {
     this.saving.set(true);
     this.error.set('');
     this.api
-      .updateReview(this.item().id, this.draft)
+      .updateReview(this.item().id, this.draft, this.note.trim())
       .pipe(
         takeUntilDestroyed(this.destroyRef),
         finalize(() => this.saving.set(false)),

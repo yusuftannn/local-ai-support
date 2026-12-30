@@ -11,6 +11,15 @@
       <h2>Talep durumu</h2>
       <a
         class="urgent"
+        [class.late]="counts.overdue > 0"
+        routerLink="/history"
+        [queryParams]="{ status: 'overdue' }"
+      >
+        {{ counts.overdue ? counts.overdue + ' talebin süresi geçti' : 'Süresi geçen talep yok' }}
+        <app-icon name="arrow" />
+      </a>
+      <a
+        class="urgent"
         routerLink="/history"
         [queryParams]="{ status: 'active', priority: 'yuksek' }"
       >

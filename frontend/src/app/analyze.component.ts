@@ -1,5 +1,6 @@
 import { Component, DestroyRef, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { finalize, Subscription } from 'rxjs';
 import { ApiService, AnalysisResult, labels } from './api.service';
@@ -7,7 +8,7 @@ import { IconComponent } from './icon.component';
 
 @Component({
   selector: 'app-analyze',
-  imports: [FormsModule, IconComponent],
+  imports: [FormsModule, IconComponent, RouterLink],
   templateUrl: './analyze.component.html',
   styleUrl: './analyze.component.css',
 })
@@ -34,8 +35,9 @@ export class AnalyzeComponent {
   loading = signal(false);
   output = signal(false);
   saving = signal(false);
-  saved = signal(false);
-  saveError = signal(false);
+  savedId = signal<number | null>(null);
+  saveError = signal('');
+  private submissionKey = '';
   copyStatus = signal('');
   consent = false;
   correctedCategory = '';
@@ -51,8 +53,9 @@ export class AnalyzeComponent {
     this.result.set(null);
     this.error.set('');
     this.requestId.set('');
-    this.saved.set(false);
-    this.saveError.set(false);
+    this.savedId.set(null);
+    this.saveError.set('');
+    this.submissionKey = '';
     this.copyStatus.set('');
     this.consent = false;
   }
@@ -97,11 +100,15 @@ export class AnalyzeComponent {
 
   saveFeedback(dialog: HTMLDialogElement) {
     const item = this.result();
-    if (!item || !this.consent || this.saving() || this.saved()) return;
+    if (!item || !this.consent || this.saving() || this.savedId()) return;
+    // Keep the same key if the server committed but the response was lost.
+    this.submissionKey ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+      byte.toString(16).padStart(2, '0'),
+    ).join('');
     this.saving.set(true);
-    this.saveError.set(false);
+    this.saveError.set('');
     this.api
-      .saveFeedback({
+      .saveFeedback(this.submissionKey, {
         message: this.message,
         predicted_category: item.category,
         corrected_category: this.correctedCategory,
@@ -113,11 +120,14 @@ export class AnalyzeComponent {
         finalize(() => this.saving.set(false)),
       )
       .subscribe({
-        next: () => {
-          this.saved.set(true);
+        next: ({ id }) => {
+          this.savedId.set(id);
           dialog.close();
         },
-        error: () => this.saveError.set(true),
+        error: (err) =>
+          this.saveError.set(
+            err.status === 409 ? err.error.detail : 'Kayıt doğrulanamadı. Tekrar deneyin.',
+          ),
       });
   }
 

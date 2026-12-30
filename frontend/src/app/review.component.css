@@ -20,8 +20,17 @@ fieldset {
   margin: 20px 0;
   min-width: 0;
 }
-label:first-child {
+label:first-child,
+.note {
   grid-column: 1/-1;
+}
+.note textarea {
+  resize: vertical;
+  font-weight: 400;
+}
+.note-text {
+  white-space: pre-wrap;
+  margin-bottom: 6px;
 }
 .actions {
   justify-content: flex-end;

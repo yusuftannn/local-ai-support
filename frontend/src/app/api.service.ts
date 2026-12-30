@@ -15,11 +15,12 @@ export const labels: Record<string, string> = {
   resolved: 'Çözüldü',
   untracked: 'Durum belirtilmedi',
   active: 'Açık ve işlemde',
+  overdue: 'Süresi geçenler',
 };
 
 export const statuses = ['open', 'in_progress', 'resolved', 'untracked'] as const;
 export type Status = (typeof statuses)[number];
-export type Workload = Record<Status | 'urgent', number>;
+export type Workload = Record<Status | 'urgent' | 'overdue', number>;
 
 export interface AnalysisResult {
   category: 'hata' | 'ozellik_istegi' | 'soru' | 'diger';
@@ -52,6 +53,7 @@ export interface Review {
 }
 
 export interface ReviewChange {
+  note: string | null;
   version: number;
   actor_email: string;
   changed_at: string;
@@ -60,6 +62,8 @@ export interface ReviewChange {
 
 export interface FeedbackItem extends Review {
   id: number;
+  due_at: string | null;
+  overdue: boolean;
   owner_email: string | null;
   message: string;
   model: string;
@@ -104,22 +108,27 @@ export class ApiService {
     return this.http.get<Workload>('/api/feedback/workload');
   }
 
-  updateReview(id: number, review: Review) {
-    return this.http.put<{ version: number }>(`/api/feedback/${id}/review`, review);
+  updateReview(id: number, review: Review, note: string) {
+    return this.http.put<{ version: number }>(`/api/feedback/${id}/review`, { ...review, note });
   }
 
   changes(id: number) {
     return this.http.get<ReviewChange[]>(`/api/feedback/${id}/changes`);
   }
 
-  saveFeedback(payload: {
-    message: string;
-    predicted_category: string;
-    corrected_category: string;
-    predicted_priority: string;
-    corrected_priority: string;
-  }): Observable<{ saved: boolean }> {
-    return this.http.post<{ saved: boolean }>('/api/feedback', payload);
+  saveFeedback(
+    key: string,
+    payload: {
+      message: string;
+      predicted_category: string;
+      corrected_category: string;
+      predicted_priority: string;
+      corrected_priority: string;
+    },
+  ) {
+    return this.http.post<{ saved: boolean; id: number }>('/api/feedback', payload, {
+      headers: { 'Idempotency-Key': key },
+    });
   }
 
   feedback(

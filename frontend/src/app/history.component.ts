@@ -24,7 +24,7 @@ export class HistoryComponent {
   readonly admin = inject(AuthService).user()?.role === 'admin';
   readonly pageSize = 20;
   readonly labels = labels;
-  readonly statuses = ['active', ...statuses];
+  readonly statuses = ['active', 'overdue', ...statuses];
   readonly selected = signal<FeedbackItem | null>(null);
   readonly items = signal<FeedbackItem[]>([]);
   readonly failed = signal(false);
@@ -44,6 +44,8 @@ export class HistoryComponent {
     this.route.queryParamMap.pipe(takeUntilDestroyed()).subscribe((query) => {
       const status = query.get('status') ?? '';
       const priority = query.get('priority') ?? '';
+      const ticket = query.get('ticket') ?? '';
+      if (/^[0-9]{1,19}$/.test(ticket)) this.search = '#' + ticket;
       this.status = this.statuses.includes(status) ? status : '';
       this.priority = ['yuksek', 'normal', 'dusuk'].includes(priority) ? priority : '';
       if (this.status || this.priority) this.filtersOpen = true;
@@ -84,17 +86,27 @@ export class HistoryComponent {
       });
   }
   filterChanged() {
+    const ticket = this.route.snapshot.queryParamMap.get('ticket');
+    if (ticket && this.search !== '#' + ticket) {
+      this.workloadChanged();
+      return;
+    }
     this.changes.next();
   }
   workloadChanged() {
     void this.router.navigate([], {
       relativeTo: this.route,
-      queryParams: { status: this.status || null, priority: this.priority || null },
+      queryParams: {
+        status: this.status || null,
+        priority: this.priority || null,
+        ticket: /^#[0-9]{1,19}$/.test(this.search) ? this.search.slice(1) : null,
+      },
       replaceUrl: true,
     });
   }
   clear() {
-    const hasQuery = this.status || this.priority;
+    const hasQuery =
+      this.status || this.priority || this.route.snapshot.queryParamMap.has('ticket');
     this.search = this.category = this.priority = this.status = this.dateFrom = this.dateTo = '';
     if (hasQuery) this.workloadChanged();
     else this.load(0);
